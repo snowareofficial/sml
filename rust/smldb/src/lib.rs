@@ -4,6 +4,12 @@
 //! 后端按用户裁决直接用 **Turso**（`libsql` 嵌入式 core），不另造后端抽象：
 //! 原文 `.ambr` 整块进 `docs.body` BLOB，元数据与标签进索引表（表结构见 [`schema`]）。
 //! 第一刀只做 path 精确取回、标签反查、删除；FTS / CSS 选择器 / Sidecar / CLI 未做。
+//!
+//! **后端可切换是设计约束**：所有 SQL 集中在 `schema::sql`，公开 API 不出现 `libsql` 类型
+//! （`From<libsql::Error>` 只服务于内部 `?`）。将来接 PostgreSQL 时替换该模块的方言、
+//! 在 `open` 旁加一个并列入口即可，方法签名不变。
+//! ⚠️ `Store` 现有的 CRUD 是**第一刀最小集，不是定稿 API**——规范 §13/§14 的 API 分层与
+//! 选择器仍未定，不要在它上面建长期依赖。
 
 pub mod schema;
 
@@ -12,7 +18,7 @@ use std::path::Path;
 
 use libsql::{params, Connection};
 
-use schema::{DOC_TAGS_DDL, DOCS_DDL, INDEXES_DDL};
+use schema::{sql, DOC_TAGS_DDL, DOCS_DDL, INDEXES_DDL};
 
 /// 文档 id（Turso 的 rowid）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -98,7 +104,7 @@ impl Store {
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = libsql::Builder::new_local(path).build().await?;
         let conn = db.connect()?;
-        let mut ddl = String::from("PRAGMA foreign_keys = ON;");
+        let mut ddl = String::from(sql::OPEN_PRAGMA);
         for stmt in [DOCS_DDL, DOC_TAGS_DDL].iter().copied().chain(INDEXES_DDL.iter().copied()) {
             ddl.push_str(stmt);
             ddl.push(';');
@@ -117,8 +123,7 @@ impl Store {
         }
         let tags = normalize_tags(&meta.tags).join(",");
         self.conn.execute(
-            "INSERT INTO docs (path, title, created, modified, tags, content, body) \
-             VALUES (?, ?, ?, ?, ?, '', ?)",
+            sql::INSERT_DOC,
             params![
                 meta.path.clone(),
                 meta.title.clone(),
@@ -130,10 +135,7 @@ impl Store {
         ).await?;
         let id = self.conn.last_insert_rowid();
         for tag in normalize_tags(&meta.tags) {
-            self.conn.execute(
-                "INSERT INTO doc_tags (doc_id, tag) VALUES (?, ?)",
-                params![id, tag],
-            ).await?;
+            self.conn.execute(sql::INSERT_TAG, params![id, tag]).await?;
         }
         Ok(DocId(id))
     }
@@ -141,7 +143,7 @@ impl Store {
     /// 按路径精确取回（§7 选择器未定，本刀只有精确匹配）。
     pub async fn get_by_path(&self, path: &str) -> Result<Option<Doc>> {
         let mut rows = self.conn
-            .query("SELECT body FROM docs WHERE path = ?", params![path.to_string()])
+            .query(sql::BODY_BY_PATH, params![path.to_string()])
             .await?;
         match rows.next().await? {
             Some(row) => {
@@ -154,9 +156,7 @@ impl Store {
 
     /// 按 id 取回。
     pub async fn get(&self, id: DocId) -> Result<Option<Doc>> {
-        let mut rows = self.conn
-            .query("SELECT body FROM docs WHERE id = ?", params![id.0])
-            .await?;
+        let mut rows = self.conn.query(sql::BODY_BY_ID, params![id.0]).await?;
         match rows.next().await? {
             Some(row) => {
                 let bytes: Vec<u8> = row.get(0)?;
@@ -168,9 +168,7 @@ impl Store {
 
     /// 取元数据。
     pub async fn meta(&self, id: DocId) -> Result<Option<Meta>> {
-        let mut rows = self.conn
-            .query("SELECT path, title, created, modified, tags FROM docs WHERE id = ?", params![id.0])
-            .await?;
+        let mut rows = self.conn.query(sql::META_BY_ID, params![id.0]).await?;
         match rows.next().await? {
             Some(row) => Ok(Some(Meta {
                 path: row.get(0)?,
@@ -185,9 +183,7 @@ impl Store {
 
     /// 列出全部文档元数据（按路径排序）。
     pub async fn list(&self) -> Result<Vec<Meta>> {
-        let mut rows = self.conn
-            .query("SELECT path, title, created, modified, tags FROM docs ORDER BY path", ())
-            .await?;
+        let mut rows = self.conn.query(sql::LIST_META, ()).await?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().await? {
             out.push(Meta {
@@ -204,11 +200,8 @@ impl Store {
     /// 按标签反查 id（走 `doc_tags` 索引）。
     pub async fn find_by_tag(&self, tag: &str) -> Result<Vec<DocId>> {
         let mut rows = self.conn
-            .query(
-                "SELECT d.id FROM docs d JOIN doc_tags t ON t.doc_id = d.id \
-                 WHERE t.tag = ? ORDER BY d.id",
-                params![tag.to_string()],
-            ).await?;
+            .query(sql::IDS_BY_TAG, params![tag.to_string()])
+            .await?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().await? {
             out.push(DocId(row.get::<i64>(0)?));
@@ -218,9 +211,7 @@ impl Store {
 
     /// 删除（级联清理标签索引）；不存在返回 `false`。
     pub async fn delete(&self, id: DocId) -> Result<bool> {
-        let n = self.conn
-            .execute("DELETE FROM docs WHERE id = ?", params![id.0])
-            .await?;
+        let n = self.conn.execute(sql::DELETE_BY_ID, params![id.0]).await?;
         Ok(n > 0)
     }
 }

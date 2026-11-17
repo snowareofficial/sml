@@ -218,6 +218,15 @@ pub struct Policy {
 > 实现直接用 Turso 嵌入式 SDK（`libsql` 的 `core` feature），不引 SQLite / rusqlite。
 > 下文 6.1–6.5 保留的是**全文检索能力**的技术对比：它的结论是「FTS 先不做」
 > （`.ambr` 的 `extract_text()` 尚未落地），**不作为后端选型依据**。
+>
+> **后端可切换是设计约束**（用户 2026-11-17）：将来可能换 PostgreSQL 等。
+> 切换面收敛到两处——① SQL 与方言集中在 `rust/smldb/src/schema.rs::sql`（占位符、类型词）；
+> ② `Store::open` 旁加并列入口（如 `open_postgres`）。`Store` 的公开方法不出现 `libsql` 类型，
+> `insert` / `get_by_path` / `find_by_tag` / `delete` 的签名与语义与后端无关。
+> 当前**只实现 Turso**，不为未来后端写 trait / 空实现 / 适配器层。
+>
+> ⚠️ 现有 `Store` CRUD 是**第一刀最小集，不是定稿 API**：§13 的产品定位与 §14 的四层下潜
+> 仍未拍板，选择器语法也未定（§7），不要在它之上建长期依赖。
 
 ### 6.1 全文检索能力对比（与选型无关）
 
