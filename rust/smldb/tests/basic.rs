@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use sml_value::{CanonicalValue, Value};
-use smldb::{normalize_tags, validate_ambr, Doc, Error, Meta, Store};
+use smldb::{normalize_tags, validate_ambr, Backend, Doc, Error, Meta, Store};
 
 fn db_path(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("smldb_{}_{}.db", tag, std::process::id()))
@@ -85,6 +85,23 @@ async fn duplicate_path_and_empty_path_are_rejected() {
 async fn non_ambr_bytes_never_become_a_doc() {
     assert!(matches!(Doc::from_ambr(b"not an ambr".to_vec()), Err(Error::InvalidAmbr(_))));
     assert!(validate_ambr(b"nope").is_err());
+}
+
+// 证明预留接口可用：泛型调用方不绑定具体后端。将来 PostgreSQL 实现接进来后，
+// 同一段代码换 `Store<PostgresBackend>` 即可，不必改调用逻辑。
+async fn count_docs<B: Backend>(db: &Store<B>) -> usize {
+    db.list().await.unwrap().len()
+}
+
+#[tokio::test]
+async fn store_api_is_backend_generic() {
+    let path = db_path("generic");
+    let db = Store::open(&path).await.unwrap();
+    db.insert(&meta("docs/g.sml", &[]), &Doc::from_ambr(ambr_bytes(5)).unwrap())
+        .await.unwrap();
+    assert_eq!(count_docs(&db).await, 1);
+    drop(db);
+    cleanup(&path);
 }
 
 #[tokio::test]

@@ -220,10 +220,11 @@ pub struct Policy {
 > （`.ambr` 的 `extract_text()` 尚未落地），**不作为后端选型依据**。
 >
 > **后端可切换是设计约束**（用户 2026-11-17）：将来可能换 PostgreSQL 等。
-> 切换面收敛到两处——① SQL 与方言集中在 `rust/smldb/src/schema.rs::sql`（占位符、类型词）；
-> ② `Store::open` 旁加并列入口（如 `open_postgres`）。`Store` 的公开方法不出现 `libsql` 类型，
-> `insert` / `get_by_path` / `find_by_tag` / `delete` 的签名与语义与后端无关。
-> 当前**只实现 Turso**，不为未来后端写 trait / 空实现 / 适配器层。
+> 已预留 `Backend` trait 作为切换接口（`rust/smldb/src/lib.rs`）：签名只涉及本 crate 的
+> `Meta` / `Doc` / `DocId`，不泄漏具体 SDK 类型；`Store<B>` 静态分发，调用方只看到同一套方法。
+> 将来接 PostgreSQL 时 = **加一个 `Backend` 实现 + 一个 `open_postgres` 入口**，
+> 并改 `schema::sql` 的方言（占位符 / 类型词）；当前**只有 Turso 一个实现**，
+> 不为未来后端写空实现 / 适配器层。
 >
 > ⚠️ 现有 `Store` CRUD 是**第一刀最小集，不是定稿 API**：§13 的产品定位与 §14 的四层下潜
 > 仍未拍板，选择器语法也未定（§7），不要在它之上建长期依赖。

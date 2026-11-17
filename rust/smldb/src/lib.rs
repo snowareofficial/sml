@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 //! smldb：`.ambr` 之上的文档数据库层（T8，随 v5 开放；`publish = false`）。
 //!
-//! 后端按用户裁决直接用 **Turso**（`libsql` 嵌入式 core），不另造后端抽象：
-//! 原文 `.ambr` 整块进 `docs.body` BLOB，元数据与标签进索引表（表结构见 [`schema`]）。
-//! 第一刀只做 path 精确取回、标签反查、删除；FTS / CSS 选择器 / Sidecar / CLI 未做。
+//! 当前后端 = **Turso**（`libsql` 嵌入式 core）；原文 `.ambr` 整块进 `docs.body` BLOB，
+//! 元数据与标签进索引表（表结构见 [`schema`]）。第一刀只做 path 精确取回、标签反查、删除；
+//! FTS / CSS 选择器 / Sidecar / CLI 未做。
 //!
-//! **后端可切换是设计约束**：所有 SQL 集中在 `schema::sql`，公开 API 不出现 `libsql` 类型
-//! （`From<libsql::Error>` 只服务于内部 `?`）。将来接 PostgreSQL 时替换该模块的方言、
-//! 在 `open` 旁加一个并列入口即可，方法签名不变。
-//! ⚠️ `Store` 现有的 CRUD 是**第一刀最小集，不是定稿 API**——规范 §13/§14 的 API 分层与
-//! 选择器仍未定，不要在它上面建长期依赖。
+//! **后端可切换是设计约束**：[`Backend`] 是预留的切换接口，当前只有 [`TursoBackend`] 一个实现。
+//! 将来接 PostgreSQL 时**加一个 `Backend` 实现 + `open_postgres` 入口**即可，
+//! `Store` 的公开方法与调用方不变。不为未来后端写空实现或适配器层。
+//! ⚠️ `Store` 现有 CRUD 是**第一刀最小集，不是定稿 API**（规范 §13 / §14 与 §7 仍未定）。
 
 pub mod schema;
 
@@ -20,7 +19,7 @@ use libsql::{params, Connection};
 
 use schema::{sql, DOC_TAGS_DDL, DOCS_DDL, INDEXES_DDL};
 
-/// 文档 id（Turso 的 rowid）。
+/// 文档 id（第一刀用 Turso rowid；接口层只当不透明整数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DocId(pub i64);
 
@@ -37,7 +36,7 @@ pub struct Meta {
     pub tags: Vec<String>,
 }
 
-/// 取回的文档：**拥有** `.ambr` 字节（§5.6），不借 Turso 的缓冲。
+/// 取回的文档：**拥有** `.ambr` 字节（§5.6），不借后端的缓冲。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Doc {
     bytes: Vec<u8>,
@@ -79,7 +78,7 @@ impl fmt::Display for Error {
             Self::DuplicatePath(s) => write!(f, "文档路径已存在：{s}"),
             Self::NotFound(s) => write!(f, "文档不存在：{s}"),
             Self::BadInput(s) => write!(f, "输入不合法：{s}"),
-            Self::Db(s) => write!(f, "Turso 错误：{s}"),
+            Self::Db(s) => write!(f, "数据库后端错误：{s}"),
         }
     }
 }
@@ -94,12 +93,30 @@ impl From<libsql::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// 唯一数据库入口：持有 Turso 连接，建表在 [`Store::open`] 时完成。
-pub struct Store {
-    conn: Connection,
+/// **预留的后端切换接口**。签名只涉及本 crate 的 `Meta` / `Doc` / `DocId`，
+/// 不泄漏任何具体 SDK 类型；当前仅 [`TursoBackend`] 实现。
+///
+/// `Store<B>` 是静态分发，不需要 `dyn Backend`；future 的 `Send` 由具体实现保证
+/// （Turso 的连接与 Rows 都是 `Send`），故这里允许 `async fn in trait`。
+#[allow(async_fn_in_trait)]
+pub trait Backend {
+    async fn insert(&self, meta: &Meta, doc: &Doc) -> Result<DocId>;
+    async fn get(&self, id: DocId) -> Result<Option<Doc>>;
+    async fn get_by_path(&self, path: &str) -> Result<Option<Doc>>;
+    async fn meta(&self, id: DocId) -> Result<Option<Meta>>;
+    async fn list(&self) -> Result<Vec<Meta>>;
+    async fn find_by_tag(&self, tag: &str) -> Result<Vec<DocId>>;
+    async fn delete(&self, id: DocId) -> Result<bool>;
 }
 
-impl Store {
+/// 唯一入口：`Store<B>` 把 [`Backend`] 的实现藏起来，调用方只看到同一套方法。
+/// 默认类型参数保持 `Store::open(path)` 的写法不变；将来 PostgreSQL 入口返回
+/// `Store<PostgresBackend>`，调用方代码无需改。
+pub struct Store<B: Backend = TursoBackend> {
+    backend: B,
+}
+
+impl Store<TursoBackend> {
     /// 打开（或新建）本地 Turso 数据库并建表。
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = libsql::Builder::new_local(path).build().await?;
@@ -110,18 +127,59 @@ impl Store {
             ddl.push(';');
         }
         conn.execute_batch(&ddl).await?;
-        Ok(Self { conn })
+        Ok(Self { backend: TursoBackend { conn } })
+    }
+}
+
+impl<B: Backend> Store<B> {
+    /// 从已构造的后端建 Store（给未来的 `open_postgres` 等入口用）。
+    pub fn from_backend(backend: B) -> Self {
+        Self { backend }
     }
 
-    /// 插入一份文档；重复 path 响亮拒绝。
     pub async fn insert(&self, meta: &Meta, doc: &Doc) -> Result<DocId> {
+        self.backend.insert(meta, doc).await
+    }
+
+    pub async fn get(&self, id: DocId) -> Result<Option<Doc>> {
+        self.backend.get(id).await
+    }
+
+    pub async fn get_by_path(&self, path: &str) -> Result<Option<Doc>> {
+        self.backend.get_by_path(path).await
+    }
+
+    pub async fn meta(&self, id: DocId) -> Result<Option<Meta>> {
+        self.backend.meta(id).await
+    }
+
+    pub async fn list(&self) -> Result<Vec<Meta>> {
+        self.backend.list().await
+    }
+
+    pub async fn find_by_tag(&self, tag: &str) -> Result<Vec<DocId>> {
+        self.backend.find_by_tag(tag).await
+    }
+
+    pub async fn delete(&self, id: DocId) -> Result<bool> {
+        self.backend.delete(id).await
+    }
+}
+
+/// Turso（`libsql` core）后端：当前**唯一**实现。
+pub struct TursoBackend {
+    conn: Connection,
+}
+
+impl Backend for TursoBackend {
+    async fn insert(&self, meta: &Meta, doc: &Doc) -> Result<DocId> {
         if meta.path.is_empty() {
             return Err(Error::BadInput("文档路径不可为空".into()));
         }
         if self.get_by_path(&meta.path).await?.is_some() {
             return Err(Error::DuplicatePath(meta.path.clone()));
         }
-        let tags = normalize_tags(&meta.tags).join(",");
+        let tags = normalize_tags(&meta.tags);
         self.conn.execute(
             sql::INSERT_DOC,
             params![
@@ -129,45 +187,36 @@ impl Store {
                 meta.title.clone(),
                 meta.created.clone(),
                 meta.modified.clone(),
-                tags,
+                tags.join(","),
                 doc.bytes.clone()
             ],
         ).await?;
         let id = self.conn.last_insert_rowid();
-        for tag in normalize_tags(&meta.tags) {
+        for tag in tags {
             self.conn.execute(sql::INSERT_TAG, params![id, tag]).await?;
         }
         Ok(DocId(id))
     }
 
-    /// 按路径精确取回（§7 选择器未定，本刀只有精确匹配）。
-    pub async fn get_by_path(&self, path: &str) -> Result<Option<Doc>> {
+    async fn get(&self, id: DocId) -> Result<Option<Doc>> {
+        let mut rows = self.conn.query(sql::BODY_BY_ID, params![id.0]).await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(Doc::from_ambr(row.get::<Vec<u8>>(0)?)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn get_by_path(&self, path: &str) -> Result<Option<Doc>> {
         let mut rows = self.conn
             .query(sql::BODY_BY_PATH, params![path.to_string()])
             .await?;
         match rows.next().await? {
-            Some(row) => {
-                let bytes: Vec<u8> = row.get(0)?;
-                Ok(Some(Doc::from_ambr(bytes)?))
-            }
+            Some(row) => Ok(Some(Doc::from_ambr(row.get::<Vec<u8>>(0)?)?)),
             None => Ok(None),
         }
     }
 
-    /// 按 id 取回。
-    pub async fn get(&self, id: DocId) -> Result<Option<Doc>> {
-        let mut rows = self.conn.query(sql::BODY_BY_ID, params![id.0]).await?;
-        match rows.next().await? {
-            Some(row) => {
-                let bytes: Vec<u8> = row.get(0)?;
-                Ok(Some(Doc::from_ambr(bytes)?))
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// 取元数据。
-    pub async fn meta(&self, id: DocId) -> Result<Option<Meta>> {
+    async fn meta(&self, id: DocId) -> Result<Option<Meta>> {
         let mut rows = self.conn.query(sql::META_BY_ID, params![id.0]).await?;
         match rows.next().await? {
             Some(row) => Ok(Some(Meta {
@@ -181,8 +230,7 @@ impl Store {
         }
     }
 
-    /// 列出全部文档元数据（按路径排序）。
-    pub async fn list(&self) -> Result<Vec<Meta>> {
+    async fn list(&self) -> Result<Vec<Meta>> {
         let mut rows = self.conn.query(sql::LIST_META, ()).await?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().await? {
@@ -197,8 +245,7 @@ impl Store {
         Ok(out)
     }
 
-    /// 按标签反查 id（走 `doc_tags` 索引）。
-    pub async fn find_by_tag(&self, tag: &str) -> Result<Vec<DocId>> {
+    async fn find_by_tag(&self, tag: &str) -> Result<Vec<DocId>> {
         let mut rows = self.conn
             .query(sql::IDS_BY_TAG, params![tag.to_string()])
             .await?;
@@ -209,8 +256,7 @@ impl Store {
         Ok(out)
     }
 
-    /// 删除（级联清理标签索引）；不存在返回 `false`。
-    pub async fn delete(&self, id: DocId) -> Result<bool> {
+    async fn delete(&self, id: DocId) -> Result<bool> {
         let n = self.conn.execute(sql::DELETE_BY_ID, params![id.0]).await?;
         Ok(n > 0)
     }
