@@ -30,7 +30,7 @@
 
 use std::borrow::Cow;
 
-use sml_feature::FeatureSet;
+use sml_feature::{Feature, FeatureSet};
 use sml_lex::{coerce_word, unescape_quoted};
 use sml_value::{Map, Value};
 
@@ -239,6 +239,12 @@ impl<'a> Fast<'a> {
 /// - `Some(value)`：**确定**与通用路径等价（调用方可直接返回）；
 /// - `None`：不在能力范围内，或遇到任何需要通用路径处理的情形 —— 调用方必须回落。
 pub(crate) fn try_parse_flat(text: &str, feats: FeatureSet) -> Option<Value> {
+    // 引号族（`lex.quotes`）一律不接：本路径只认 `"…"` 这一种字符串形态，
+    // 而 `"""…"""` 在这里会被读成 `""` + `"…"`（静默错树）。整条路径是**可选优化**，
+    // 关掉它对语义零影响，故按特性直接否决（opt-in ⇒ 既有文档零成本）。
+    if feats.has(Feature::LexQuotes) {
+        return None;
+    }
     if !eligible(text) {
         return None;
     }

@@ -43,6 +43,17 @@
 
     # conformance: expect-error E-PARSE-008
 
+**按端跳过**（新增，2026-11-21）：用例头写
+
+    # conformance: skip-endpoints c, cpp, js, lua
+
+表示「该用例钉的是**本端已实现、而列出的端尚未实现**的能力」。被跳过的端记
+`skip`，该用例在其余端之间照常比较；**绝不伪造通过**（表格里的 skip 与工具链
+缺失同样显式打印，另有一节「用例级跳过」列出逐条明细）。用法边界：只有
+「某端根本没有这个特性」才用它；两端都实现了但结果不同 ⇒ 那是 DIVERGE，
+必须登记进 `known_divergences.md`，不许拿 skip 盖住。`--require-all` 只要求
+**工具链**齐全（与用例级跳过无关）。
+
 则要求**可用端全部以该错误码失败**（`errors/codes.sml` 的码是稳定契约，文案不是）。
 任一端「解析成功」或报了别的码 ⇒ DIVERGE。这样 W3（顶层标量五端统一显式报错）
 这类「必须一起报错」的口径才有钉子。
@@ -714,6 +725,7 @@ def main():
         rows = []
         per_end = {e.name: {"AGREE": 0, "DIVERGE": 0, "SKIP": 0, "PARSE_FAIL": 0} for e in eps}
         diverged = []
+        case_skips = []      # 用例级跳过（# conformance: skip-endpoints），逐条显式列出
 
         name_w = max([disp_width(os.path.basename(f)[:-4]) for f in files] + [4])
 
@@ -721,12 +733,25 @@ def main():
             stem = os.path.basename(path)[:-4]
             meta = read_directives(path)
             expect_err = (meta.get("expect-error") or "").strip()
+            case_skip = [s.strip() for s in (meta.get("skip-endpoints") or "").split(",")
+                         if s.strip()]
+            bad_skip = [n for n in case_skip if n not in ENDPOINTS]
+            if bad_skip:
+                # 拼错端名会让「以为跳过了」而实际没跳，必须当场拦下
+                print("[!] %s：skip-endpoints 里有未知端名 %s（可用：%s）"
+                      % (stem, ", ".join(bad_skip), ", ".join(ENDPOINTS)))
+                return 1
+            if case_skip:
+                case_skips.append((stem, case_skip))
             tag = "%02d" % idx
 
             results = {}     # end -> dict(kind, dump|msg, canon, canon_err)
             for e in eps:
                 if not e.ok:
                     results[e.name] = {"kind": "skip", "msg": e.why}
+                    continue
+                if e.name in case_skip:
+                    results[e.name] = {"kind": "skip", "msg": "用例声明跳过（本端未实现该特性）"}
                     continue
                 kind, payload = e.run_case(path)
                 r = {"kind": kind, "msg": payload if kind != "ok" else ""}
@@ -831,6 +856,13 @@ def main():
         print("\n图例：A/B/C = 值树分组（同字母即完全一致）；e = 按期望码失败；"
               "ERR = 该端解析失败；NC = 该端 dump 不能被 Rust 回读；"
               "! = 适配器异常（不是实现差异）；skip = 该端缺工具链")
+
+        if case_skips:
+            print("\n== 用例级跳过（`# conformance: skip-endpoints`）==")
+            for stem, names in case_skips:
+                print("  %-28s 跳过：%s" % (stem, ", ".join(names)))
+            print("  说明：被列出的端**没有该特性**（不是「结果不同」）；明细见 "
+                  "known_divergences.md。")
 
         waived = [s for s, _, v, _, _ in rows if s in WAIVERS and v == "AGREE"]
         if waived:

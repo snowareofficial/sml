@@ -32,7 +32,7 @@ impl<'a> Parser<'a> {
         // @name { ... } 片段定义 (不进主树)
         self.next();
         let fname = match self.next() {
-            Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+            Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
             _ => return Err(SmlError::from_code_msg(E_PARSE_011)),
         };
         if self.peek() == Some(&Tok::Colon) {
@@ -79,7 +79,7 @@ impl<'a> Parser<'a> {
                 return Err(SmlError::from_code_msg(E_FEATURE_001).with_detail("`contract`"));
             }
             let cname = match self.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                 other => {
                     return Err(SmlError::from_code_title(E_PARSE_019)
                         .with_detail(format!("@contract 后须契约名，得 {other:?}")))
@@ -176,7 +176,7 @@ impl<'a> Parser<'a> {
                 self.next(); // 消费 name
                 self.next(); // 消费 :
                 let tname = match self.next() {
-                    Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                    Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                     other => {
                         return Err(SmlError::from_code_title(E_PARSE_019)
                             .with_detail(format!("@type name: 后须类型名，得 {other:?}")))
@@ -201,7 +201,7 @@ impl<'a> Parser<'a> {
                 return Err(SmlError::from_code_msg(E_FEATURE_001).with_detail("`contract`"));
             }
             let raw = match self.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                 other => {
                     return Err(SmlError::from_code_title(E_PARSE_019).with_detail(format!("@is 后须契约名，得 {other:?}")))
                 }
@@ -234,12 +234,12 @@ impl<'a> Parser<'a> {
                             self.next();
                             prev = idx;
                         }
-                        Some(tok @ (Tok::Word(_) | Tok::Str(_))) => {
+                        Some(tok @ (Tok::Word(_) | Tok::Str(_) | Tok::PlainStr(_))) => {
                             if !self.same_line(prev, idx) {
                                 break;
                             }
                             let w = match tok {
-                                Tok::Word(s) | Tok::Str(s) => s,
+                                Tok::Word(s) | Tok::Str(s) | Tok::PlainStr(s) => s,
                                 _ => unreachable!(),
                             };
                             // 紧跟契约名之后的严格度关键字 ⇒ 绑定到上一个契约（块级覆盖）
@@ -352,7 +352,7 @@ impl<'a> Parser<'a> {
             }
             let name_idx = self.i;
             let name = match self.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                 other => {
                     return Err(SmlError::from_code_title(E_PARSE_019)
                         .with_detail(format!("@weakbind 后须契约名，得 {other:?}")))
@@ -373,7 +373,7 @@ impl<'a> Parser<'a> {
                         _ => {}
                     }
                     let fkey = match self.next() {
-                        Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                        Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                         other => {
                             return Err(SmlError::from_code_title(E_PARSE_006).with_detail(
                                 format!("@weakbind 字段体期望字段名，得 {other:?}"),
@@ -414,7 +414,7 @@ impl<'a> Parser<'a> {
             }
             let name_idx = self.i;
             let name = match self.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                 other => {
                     return Err(SmlError::from_code_title(E_PARSE_019)
                         .with_detail(format!("@weakdoc 后须 profile 名，得 {other:?}")))
@@ -449,7 +449,7 @@ impl<'a> Parser<'a> {
             }
             let name_idx = self.i;
             let name = match self.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                 other => {
                     return Err(SmlError::from_code_title(E_PARSE_019)
                         .with_detail(format!("@weakdata 后须名字，得 {other:?}")))
@@ -501,7 +501,7 @@ impl<'a> Parser<'a> {
             };
             self.next(); // 冒号
             let val = match self.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                 other => {
                     return Err(SmlError::from_code_title(E_PARSE_020).with_detail(format!(
                         "片段 `@{fname}` 的参数 `{kw}:` 后须值，得 {other:?}"

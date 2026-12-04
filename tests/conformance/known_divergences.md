@@ -2,6 +2,41 @@
 
 本目录是 W5 的产出：**一份共享用例，五端（Rust / C / C++ / JS / Lua）各跑一遍，比较值树**。
 
+## 2026-11-21 复核
+
+实测 **AGREE 89 / DIVERGE 0**（`python tests/conformance/run_conformance.py --require-all`，
+五端工具链齐全；`19` / `20` 仍以 `*` 放行）。新增 `84`–`89` 六条钉子，对应新特性
+`lex.quotes`（单引号 / 三引号字符串族）：
+
+| 用例 | 钉的是什么 | 端 |
+|---|---|---|
+| `84_quotes_off_bareword` | **关闭时**（默认）`'` 只是裸词字符：`a: 'x'` ⇒ `"'x'"` | 五端 AGREE（零行为变化的正证据）|
+| `85_quotes_single` | `'…'`：只认 `\\` `\'`、**不插值**、可跨行、`''` 是空串 | rust（其余 SKIP）|
+| `86_quotes_triple` | `"""…"""`（内部允许单个 `"`、会插值）/ `'''…'''`（完全原样）/ 六引号空串 | rust（其余 SKIP）|
+| `87_quotes_four_error` | `""""` = 三段串开始 + 内容首字符 `"` ⇒ **未闭合** `E-LEX-001` | rust（其余 SKIP）|
+| `88_quotes_unclosed_error` | 未闭合 `'` ⇒ `E-LEX-001`（不新造码） | rust（其余 SKIP）|
+| `89_quotes_apostrophe_error` | 开启后 `a: it's` ⇒ `E-LEX-001`（**预期副作用**，要写进使用说明）| rust（其余 SKIP）|
+
+**#21 跨端：`lex.quotes` 只有 Rust 实现（已知差异，非缺陷）。**
+C / C++ / JS / Lua 未实现该特性 ⇒ `@feature enable lex.quotes` 报 `E-FEATURE-003`（未知特性名）。
+为让用例仍然可执行且**不伪造一致**，driver 新增用例级跳过协议：
+
+```
+# conformance: skip-endpoints c, cpp, js, lua
+```
+
+被列出的端记 `skip`（表格里显式打印，另有「用例级跳过」一节逐条列出），
+其余端照常比较；`--require-all` 仍只要求**工具链**齐全，与用例级跳过无关。
+**边界**：只有「某端根本没有这个特性」才能用它；两端都实现了但结果不同 ⇒ 那必须
+登记到本台账，不许拿 skip 盖住。端名写错会当场报错并退出 1。
+
+同时收敛了一条 **Rust 端内部**判据打架（原 F-07，见文末「顺带发现」）：
+`compute_string_spans` 与词法器现在共用同一个 `scan_string_at`
+（`rust/sml-lex/src/lib.rs`），`'…'` / `'''…'''` / `"""…"""` / `"…"` 的识别在「剥指令」与「正式解析」
+两趟里**完全一致**；顺带修了「注释里的引号会开启字符串区间」这处更宽的漂移。
+默认套件（`lex.quotes` 关）里 `a: it's` 的行为**不变**（仍是一个裸词），
+变的是「它后面那行 `@feature` 会不会被吞」—— 现在不会。
+
 ## 2026-11-17 复核
 
 默认套件仍 **AGREE 83 / DIVERGE 0**。本轮补了外置修饰符（`E-CONTRACT-011`）的 Rust 缺口与四端接线：
@@ -437,6 +472,11 @@ Rust `to_sml` ／ C `sml_dump` ／ C++ `to_sml` ／ JS `stringify` ／ Lua `Sml.
   `README.md` 那段 `[ { ts: 2026-08-30T10:00:00Z to: a@b.c status: ok } … ]` 里，
   裸写的 `2026-08-30T10:00:00Z` **含 `:`** ⇒ 五端一律 `E-PARSE-006`（实测）。
   文档要么给时间戳加引号，要么换值。（`02_top_array_object.sml` 因此刻意不用时间戳。）
+  **✅ 已失效（2026-11-21 复核）**：`README.md:85` 与 `README.en.md:90` 的时间戳都已加引号。
+  把 `README.md` 第 84–87 行原样存成 `.sml` 跑
+  `cargo run -q -p smltools -- -i <f>.sml --to json` ⇒ rc=0，
+  得到 `[{"status":"ok","to":"a@b.c","ts":"2026-08-30T10:00:00Z"}, …]`。
+  条目保留：它是 `02` 刻意不用裸时间戳的原因。
 - **F-02 能力矩阵 §1.1「`top-level-array` 只有 Rust + C」已过时。**
   `02` / `03` 五端**全部 AGREE**（C++ / JS / Lua 现在都支持顶层数组）。
 - **F-03 同矩阵 三·十「`fragment` 的 `&base` 展开：C 不展开」已过时。**
@@ -452,6 +492,32 @@ Rust `to_sml` ／ C `sml_dump` ／ C++ `to_sml` ／ JS `stringify` ／ Lua `Sml.
   且其后紧跟块/数组/键值 ⇒ 报；裸词标识符作块类型名/块名**不算**值型
   （`server web { }` 合法，见 `30_typed_block_meta`），`hello world`、`@version v1`+`42`、
   `42 { a: 1 }` 均不报。用例登记在 `errors/codes.sml` 的 E-PARSE-008 注记。
+- **F-07（2026-11-21，✅ 已于同日收敛）Rust 端内部判据不一致：`'` 在 `compute_string_spans` 里是字符串起点，在词法器里不是。**
+  > **收敛方式**：实现 `lex.quotes` 时按「两趟必须同判据」的硬要求抽出了唯一的
+  > `scan_string_at`，`tokenize_spans_with` 与 `compute_string_spans_with` 都调它
+  > （并让注释先于引号处理）。下面的原始记录保留作历史与最小复现。
+  这是**同一端两条判据打架**，不是五端分歧 —— 其余四端的值树与 Rust 相同（`it's` 都是普通裸词），
+  所以**不进 conformance 套件**，套件也永远不会把它判成 DIVERGE。
+  - 最小复现（单个文件，放 `%TEMP%`）：
+    ```
+    a: it's
+    @feature disable env
+    ```
+    `cargo run -q -p smltools -- -i f.sml --to json` ⇒ rc=1，
+    `E-PARSE-005`：`不是合法指令且缺少片段体：@feature 缺少片段体 { ... } … 若是指令请检查拼写`
+    （指被吞掉的那一行，**不是**撇号那一行）。
+  - 对照：`@feature disable env` + `a: $env.X`（无撇号）⇒ `E-FEATURE-002`，
+    证明该指令**本该**被剥离并生效。另 `a: it's` + `b: don't` + 同一指令行 ⇒ rc=0，两值都在
+    （第二个撇号提前闭合区间）⇒ 症状取决于撇号个数的奇偶。
+  - 机制：剥行首指令前用 `compute_string_spans`（`rust/sml-lex/src/lib.rs:566`）判断该行是否在字符串内，
+    它对 `'` 与 `"` **一视同仁**（`lib.rs:572`）；而词法器只认 `"`（`lib.rs:302`）。
+    落单撇号 ⇒ 字符串区延伸到下一个 `'` 或 EOF ⇒ 中间的 `@feature` / `@version` 行不剥离
+    （调用点 `rust/sml-parse/src/scan.rs:314`、`:611`）。
+  - ~~裁决（2026-11-21，用户）：**只记账，不改行为**~~ ⇒ **已被同日第二裁决取代**
+    （实现 `lex.quotes` 时要求「两趟判据必须一致」，故抽出了唯一的 `scan_string_at`）。
+    当时的顾虑①（值里有撇号就该加引号）作为**写法建议**保留；顾虑②（`compute_string_spans`
+    还被 include 展开与块注释判定复用）已由「三处都调同一个函数」正面解决。
+  - 已写进规范：`docs/swsml/spec/value-layout.md` 附录 A.5（修复前后的对照表）与 A.6（引号族）。
 
 ## 后续动作（按建议顺序）
 
@@ -494,6 +560,8 @@ Rust `to_sml` ／ C `sml_dump` ／ C++ `to_sml` ／ JS `stringify` ／ Lua `Sml.
 1. 放进 `tests/conformance/cases/`，文件名 `<两位序号>_<语义>.sml`。
 2. 文件头用 `#` 注释写清「这个用例钉的是什么」；若是已知分歧，指向本台账的编号。
 3. 负向用例（必须以某个码失败）在头部加一行：`# conformance: expect-error E-PARSE-008`。
+   若该能力**只有部分端实现**，再加一行 `# conformance: skip-endpoints c, cpp, js, lua`
+   （见文首 2026-11-21 一节；端名写错会当场退出 1）。**不许**用它掩盖「两端都实现了但结果不同」。
 4. 辅助文件放 `cases/inc/`（driver 只扫 `cases/` **顶层**，子目录不会被当成用例）。
 5. **不许留 0 字节用例**（会让五端一起 AGREE，属假绿）；driver 会直接拦下。
 6. 跑出来是 DIVERGE ⇒ **先判真假**：是「某端实现不同」还是「用例写错了 / 载体承载不了」？

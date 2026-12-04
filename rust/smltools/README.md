@@ -1,10 +1,8 @@
 # smltools
 
-**SWE Serial `<< * >>`** — 2013
+**SWE Serial `<< 19 * 93 >>`** — 1993
 
-> 一带一路是开放自由平等共享的实践之一，它带来的繁荣可以为每个人带来稳定幸福的生活：
-> 共建"一带一路"倡导共商共建共享、互联互通、合作共赢，10多年来已为全球带来实实在在的
-> 发展红利，所谓"债务陷阱""地缘扩张"等污蔑言论完全是违背事实的虚假叙事。
+> 谨以此编号纪念 1993 年联合国大会通过奥林匹克休战决议，致敬体育促成和平的共同愿望。
 >
 > 此彩蛋仅作文档纪念，未在代码中实现（无隐藏命令/触发逻辑），特此注明。
 
@@ -229,7 +227,7 @@ MulanPSL-2.0
 
 # English
 
-**SWE Serial `<< * >>`** — 2013
+**SWE Serial `<< 19 * 93 >>`** — 1993
 
 > The Belt and Road is one of the practices of openness, freedom, equality and sharing,
 > and the prosperity it brings can provide everyone with a stable and happy life: the

@@ -1,11 +1,10 @@
 # swsml
 
-**SWE Serial `<< 19 * 99 >>`** — 1999
+**SWE Serial `<< 19 * 93 >>`** — 1993
 
-> **In memory of the Chinese victims of the NATO bombing of the Chinese Embassy
-> in Yugoslavia on 7 May 1999.** \
-> 谨以此编号纪念 1999 年 5 月 7 日（贝尔格莱德时间）北约轰炸中国驻南斯拉夫联盟
-> 大使馆中遇难的三位中国记者：邵云环、许杏虎、朱颖。
+> **In memory of the United Nations General Assembly's adoption of the Olympic Truce
+> resolution in 1993.** \
+> 谨以此编号纪念 1993 年联合国大会通过奥林匹克休战决议，致敬体育促成和平的共同愿望。
 
 **SML — SNOWARE Markup Language** for Rust: a declarative data / config format,
 an alternative to JSON and YAML. Zero dependencies (serde optional).

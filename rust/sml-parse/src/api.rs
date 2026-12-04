@@ -42,7 +42,7 @@ use std::sync::Arc;
 use sml_codes::{E_FEATURE_001, E_FEATURE_004, E_FEATURE_009, E_IO_001, E_PARSE_008, SmlError};
 use sml_feature::{Edition, Feature, FeatureSet};
 use sml_include::resolve_includes_spans;
-use sml_lex::{Span, Tok, tokenize_spans};
+use sml_lex::{Span, Tok, tokenize_spans_with};
 use sml_value::Value;
 
 use crate::contract_map::ContractMap;
@@ -350,7 +350,9 @@ pub fn parse_with(text: &str, opts: ParseOptions) -> Result<ParseOutput, SmlErro
     let (rest, feats, touched, mode, base, had) = strip_features(&rest)?;
     let v = declared.or(base).unwrap_or(Edition::V1);
     let feats = features_for(v, feats, touched, mode, had);
-    let (toks, spans) = tokenize_spans(&rest)?;
+    // **按最终特性集切词**：`lex.quotes` 开时 `'…'` 才是字符串，
+    // 与 `strip_features` 判「指令行是否在字符串里」用同一套判据。
+    let (toks, spans) = tokenize_spans_with(&rest, feats)?;
     let lines = token_lines(&rest, &spans);
     parse_impl_tokens_ext(toks, spans, lines, feats, BTreeMap::new(), opts)
         .map_err(|e| with_position(&rest, e))
@@ -395,7 +397,7 @@ fn parse_ext_env(
             });
         }
     }
-    let (toks, spans) = tokenize_spans(text)?;
+    let (toks, spans) = tokenize_spans_with(text, feats)?;
     let lines = token_lines(text, &spans);
     parse_impl_tokens_ext(toks, spans, lines, feats, env, opts)
         .map_err(|e| with_position(text, e))
@@ -448,7 +450,9 @@ pub fn parse_with_warnings(text: &str) -> Result<(Value, Vec<Diagnostic>), SmlEr
     let (rest, feats, touched, mode, base, had) = strip_features(&rest)?;
     let v = declared.or(base).unwrap_or(Edition::V1);
     let feats = features_for(v, feats, touched, mode, had);
-    let (toks, spans) = tokenize_spans(&rest)?;
+    // **按最终特性集切词**：`lex.quotes` 开时 `'…'` 才是字符串，
+    // 与 `strip_features` 判「指令行是否在字符串里」用同一套判据。
+    let (toks, spans) = tokenize_spans_with(&rest, feats)?;
     let lines = token_lines(&rest, &spans);
     let out = parse_impl_tokens_ext(
         toks,
@@ -653,7 +657,7 @@ pub fn parse_full(
     if effective.is_empty() {
         return Err(feature_set_empty(&feats, &allowed));
     }
-    let (toks, spans) = tokenize_spans(&rest)?;
+    let (toks, spans) = tokenize_spans_with(&rest, effective)?;
     let lines = token_lines(&rest, &spans);
     parse_impl_tokens_ext(toks, spans, lines, effective, env, opts)
         .map_err(|e| with_position(&rest, e))
@@ -704,7 +708,7 @@ fn parse_impl(
     features: FeatureSet,
     env: BTreeMap<String, String>,
 ) -> Result<Value, SmlError> {
-    let (toks, spans) = tokenize_spans(text)?;
+    let (toks, spans) = tokenize_spans_with(text, features)?;
     let lines = token_lines(text, &spans);
     parse_impl_tokens(toks, spans, lines, features, env)
         .map_err(|e| with_position(text, e))
@@ -735,7 +739,7 @@ fn parse_impl_tokens<'a>(
 /// T9 误报（`42 a { }`）与合法带类型块（`server web { }`）的关键。
 fn is_scalar_value(tok: Option<&Tok<'_>>) -> bool {
     match tok {
-        Some(Tok::Str(_)) => true,
+        Some(Tok::Str(_)) | Some(Tok::PlainStr(_)) => true,
         Some(Tok::Word(w)) => {
             matches!(w.as_ref(), "true" | "false" | "null") || w.as_ref().parse::<f64>().is_ok()
         }
@@ -812,7 +816,10 @@ fn parse_impl_tokens_ext<'a>(
     //      - `42\nb: 1` / `42\n[1,2]` → 后跟键值/数组 ⇒ 报
     //   排除：`hello world`（两 token 裸键对，值可往返）、`@version v1`+`42`（首结构是
     //    @ 指令，非标量）、`42 { a: 1 }`（名为 42 的块，紧跟 `{`）、`42: x`（键值）。
-    let lone_scalar = matches!(p.toks.as_slice(), [Tok::Word(_)] | [Tok::Str(_)]);
+    let lone_scalar = matches!(
+        p.toks.as_slice(),
+        [Tok::Word(_)] | [Tok::Str(_)] | [Tok::PlainStr(_)]
+    );
     // `allow_top_scalar` 是「读回 canonical 文本」的显式入口（spec §23.3）。
     // 默认仍报 E_PARSE_008：W16 防的是**静默造键**（`42` 被解析成 `{"42": 42}`），
     // 而不是标量本身；只要不静默改写形状，单标量可以精确往返。
@@ -822,7 +829,7 @@ fn parse_impl_tokens_ext<'a>(
     }
     if is_scalar_value(p.toks.first()) {
         let followed_by_container = matches!(p.toks.get(1), Some(Tok::LBrack))
-            || matches!(p.toks.get(1), Some(Tok::Word(_)) | Some(Tok::Str(_)))
+            || matches!(p.toks.get(1), Some(Tok::Word(_)) | Some(Tok::Str(_)) | Some(Tok::PlainStr(_)))
                 && matches!(p.toks.get(2), Some(Tok::LBrace) | Some(Tok::Colon));
         if followed_by_container {
             return Err(SmlError::from_code_msg(E_PARSE_008));

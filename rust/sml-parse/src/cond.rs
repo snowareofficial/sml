@@ -37,7 +37,7 @@ use crate::parser::Parser;
 pub fn eval_when_cond(p: &mut Parser) -> Result<bool, SmlError> {
     // 左侧：必须是 `$env.NAME`
     let lhs = match p.next() {
-        Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+        Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
         other => {
             return Err(SmlError::from_code_title(E_PARSE_014).with_detail(format!(
                 "`@when` 后须条件（如 `$env.ENV == \"prod\"`），得 {:?}",
@@ -78,7 +78,7 @@ pub fn eval_when_cond(p: &mut Parser) -> Result<bool, SmlError> {
         }
         Some(op) => {
             let rhs = match p.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                 other => {
                     return Err(SmlError::from_code_title(E_PARSE_015)
                         .with_detail(format!("`@when` 的 `{op}` 后须比较值，得 {:?}", other)))
@@ -153,7 +153,7 @@ pub fn eval_for_header(p: &mut Parser) -> Result<(String, Vec<String>), SmlError
                 p.next();
                 items.push(w);
             }
-            Some(Tok::Str(s)) => {
+            Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => {
                 let s = s.clone().into_owned();
                 p.next();
                 items.push(s);

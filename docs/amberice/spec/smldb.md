@@ -1,4 +1,4 @@
-# `smldb` 数据库层（草案 · T8 第一刀已落）
+# `smldb` 数据库层（草案 · L1 已落 · L0 体验层设计中）
 
 > **产品线** amberice ｜ **状态** draft ｜ **最后核对** 2026-11-17
 >
@@ -210,6 +210,16 @@ pub struct Policy {
 
 **小规模下「全量重写就是最好的 compaction」**，不要引入 append log 回放复杂度。
 
+**2026-11-18 L1 已落**（`rust/smldb`）：`Doc` 任意字节、`Meta{format,size,hash,title,tags,created,modified}`、
+`Entry{path,meta}`、path 主键 CRUD、前缀列元数据、路径规则、SHA-256 默认摘要均已实现，
+`cargo test -p smldb` 10 例。去重 / 分块 / 秒传仍属后续 blob 平面。
+
+**2026-11-18 用户扩展**：库里要能放**任意大小、任意格式**的东西，不只 SML 文档；
+定位是「数据库 + 类 Cloudreve blob 存储」的综合体。`Doc` 因此是**任意字节**，
+不强制 `.ambr` 校验；格式 / 大小 / 哈希放在 `Meta`，内容寻址去重、分块、秒传是后续
+blob 平面的核心能力（第一刀不实现，但 `Meta.hash` 从一开始就要留位）。
+§5.9 的 Inline/Sidecar 仍是**骨架**：阈值数字来自 draft，不可引用为验收指标。
+
 
 ---
 
@@ -228,6 +238,11 @@ pub struct Policy {
 >
 > ⚠️ 现有 `Store` CRUD 是**第一刀最小集，不是定稿 API**：§13 的产品定位与 §14 的四层下潜
 > 仍未拍板，选择器语法也未定（§7），不要在它之上建长期依赖。
+>
+> **集群形态（2026-11-18 用户定）**：多实例共享**一个后端组**，不是每实例一份副本 + 同步；
+> 共识 / 复制 / 高可用交给后端组，`smldb` 本体不做 gossip、不做选主、不做多写冲突合并。
+> 因此 `Backend` 的契约必须声明**多实例并发视角**：路径唯一约束由后端保证，
+> `insert` 撞键仍报错，更新 / 删除的并发语义由后端组的事务能力决定（第一刀不承诺跨实例 CAS）。
 
 ### 6.1 全文检索能力对比（与选型无关）
 
@@ -417,6 +432,23 @@ div.content > p[lang]
 
 ### 13.1 产品取向
 
+**最简单需求（2026-11-18 用户定，L1 的产品公理）**：
+
+> 下能进客户端当数据库，上能进服务端去后端；可大可小，0 基础也能用；
+> 融入 Snoware / BIFCP / SML 生态。
+
+四条展开：
+
+1. **位置双端**：嵌入式客户端库与服务端后端是**同一套 API / 同一份数据语义**；差别只在 `Backend`
+   实现与部署形态（本地 Turso / 后端组）。`smldb` 本体不做网关。
+2. **规模双态**：小到单文件、大到 blob 平面；由 §5.9 的 Inline/Sidecar 与后续内容寻址承载，
+   调用方不因大小切换 API。
+3. **零基础可用**：L0 / L1 不出现 SQL、后端名、连接串；`Store::open(path)` + 路径即键就够用，
+   复杂能力按需下潜（§14 四层）。
+4. **生态融入**：SML / `.swl` / `.ambr` / BIFCP 是它的一等文档形态；`user.bifcp` 在 `.ambr`
+   的 `caps.required` 里是**已登记未实现**的 BIFCP 扩展（`format.md §19.15.3`），
+   对接时不得改 `AMBR` 魔数、不得静默吞 `caps.required`。
+
 - **默认不暴露数据库特点**：sml 当配置 / 文档用时，新手与绝大多数场景**无需知道底层是 DB**。
   入口极简，把「内存解析」与「持久化」统一进同一套 sml 心智，底层 DB 只是可选加速/落盘层。
 - **半独立于门面（2026-11-06 用户确认）**：`smldb` 只依赖 `amberice`（→ `sml-value`），
@@ -432,9 +464,17 @@ div.content > p[lang]
 
 ### 13.2 落地含义（待拍板）
 
-- 与 §5 / §6 **已定项不冲突**：底层仍是 SQLite BLOB + 提取列 + FTS5；只是把 DB 包装层藏到
-  sml 心智之后。默认后端 = §6.5 `DefaultBackend`，Turso 等仅命中 §6.6 触发条件才切。
-- 要补的是一个「不暴露 DB 细节」的薄层：**路径即键、文档即值、`.swl` 文件=文档、搜索用选择器而非 SQL**。
+- 与 §5 / §6 的现行口径一致：底层是 Turso（`libsql` core）+ BLOB + 提取列；只是把 DB 包装层
+  藏到 sml 心智之后。默认后端 = `TursoBackend`；将来换后端走 §6 的 `Backend` 切换面。
+- 要补的是一个「不暴露 DB 细节」的薄层：**路径即键、文档即值、任意格式、搜索用选择器而非 SQL**。
+- **通用对象存储面（2026-11-18 用户定）**：`smldb` 不是 SML 文档专用库；要能放任意大小、
+  任意格式的东西，借鉴 Cloudreve 的 blob 能力（内容寻址去重 / 分块 / 秒传）。
+  `Doc` = 任意字节；`Meta` 至少带 `format` / `size` / `hash` / `title` / `tags` / 时间。
+  这些能力属 blob 平面，L1 只落接口形状，不实现去重 / 分块 / 秒传。
+- **安全（2026-11-18 用户定）**：分层设计、加密可选；核心不强制加密，密钥 / 算法 / 边界
+  另立设计，不塞进 L1 签名。
+- **配套工具 `yug`（2026-11-18 用户定）**：**独立二进制 / 独立项目**，负责守护、监控、上报等
+  运维任务；不是 `smldb` 的子命令、不是库内模块。`smldb` 本体不做守护进程。
 - 「sml 作为 DB 地图」的具体形态（如何描述 schema / 扩展点）属后续设计，此处暂不展开。
 - 与前面后缀的关系：`.swl`=sml 文本（地图/文档），`.ambr`=sml 二进制衍生（传输/BLOB），`.sml`=旧后缀兼读取别名；
   三者分工已确认 `.swl`(文本)/`.ambr`(二进制)，`.sml` 的「默认写出」位在 v5 让给 `.swl`（读端长期兼容）。
@@ -456,11 +496,11 @@ div.content > p[lang]
 // L0 一行流 —— 完全不知道有数据库这回事
 let doc = sml::open("notes/hello.swl")?;
 
-// L1 文件夹隐喻 —— Store 当 HashMap<path, Doc> 用
+// L1 文件夹隐喻 —— Store 当 HashMap<path, Doc> 用（任意格式，不只是 .sml）
 let mut store = Store::open("notes")?;      // 就是个目录
-store.insert("2026/hello.swl", &doc)?;      // 路径即 key
-let doc = store.get("2026/hello.swl")?;
-for e in store.list("2026/")? { /* 前缀列出 */ }
+store.insert("2026/hello.swl", &doc)?;      // 路径即 key；doc = 任意字节
+let doc = store.get("2026/hello.swl")?;     // 取回字节，不解释格式
+for e in store.list("2026/")? { /* 前缀列出：只返回 path + Meta，不读 body */ }
 
 // L2 声明式查询 —— 依然没有 SQL
 store.find().tag("post").created_after(ts).limit(20).load()?
@@ -480,12 +520,109 @@ store.raw(|conn| conn.prepare("..."))?      // 文档标注「需懂 SQL」
 
 **为什么成立**：四层是**递进门槛**而非**割裂接口**。L0 用户永远不知道 L3 存在；L3 用户从 L0 一路下来心智是连续的（前面几层的「文档/目录/选择器」概念在 L3 依旧成立，只是多拿到一个原始连接口）。学习成本随需渐增，而不是一开始全额预付。
 
+### 14.3 L1 签名草案（2026-11-18 用户裁决）
+
+L1 =「路径即键、`Store` 当 `HashMap<path, Doc>`」，且**面向任意格式文档**。定稿形状：
+
+```rust
+pub struct Doc { bytes: Vec<u8> }
+impl Doc {
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self;                  // 通用入口，不解释内容
+    pub fn from_ambr(bytes: impl Into<Vec<u8>>) -> Result<Self>;    // 可选便捷入口：校验 .ambr
+}
+
+pub struct Meta {                 // 不含 path —— path 是键，不是属性
+    pub format: String,           // "swl" / "ambr" / 其它；列表与筛选可用
+    pub size: u64,
+    pub hash: [u8; 32],           // 内容寻址 / 去重 / 秒传的锚点；L1 只存，不做去重
+    pub title: String,
+    pub tags: Vec<String>,
+    pub created: String,
+    pub modified: String,
+}
+
+pub struct Entry { pub path: String, pub meta: Meta }  // list 结果，不读 body
+
+impl<B: Backend> Store<B> {
+    async fn insert(&self, path: &str, doc: &Doc) -> Result<DocId>;            // Meta 取默认值
+    async fn insert_with(&self, path: &str, doc: &Doc, meta: &Meta) -> Result<DocId>;
+    async fn get(&self, path: &str) -> Result<Option<Doc>>;                   // 主键是 path
+    async fn get_id(&self, id: DocId) -> Result<Option<Doc>>;                 // 保留 id 入口
+    async fn meta(&self, path: &str) -> Result<Option<Meta>>;
+    async fn list(&self, prefix: &str) -> Result<Vec<Entry>>;                 // 只查元数据
+    async fn delete(&self, path: &str) -> Result<bool>;
+}
+```
+
+判据（已裁决）：
+
+- `path`：非空、不以 `/` 开头或结尾；按 `/` 分段；拒 `.` / `..` 段、NUL 与控制字符；
+  允许 Unicode 与空格；`list("")` = 全部，`list("2026/")` = 严格前缀、按 `path` 升序。
+- `insert` 撞键 ⇒ 报错（`docs.path` 有 UNIQUE 约束）；覆盖留给后续 `update` 原子闭包。
+- `Doc` 是任意字节；格式标记放 `Meta.format`，不塞进 `Doc`。`from_ambr` 只是便捷入口。
+- `size` / `hash` 是内容寻址的去重锚点，第一刀只落字段、不做分块 / 秒传。
+- 多实例共享一个后端组 ⇒ 上述方法的并发语义由后端组事务决定；L1 不承诺跨实例 CAS。
+- 加密可选、分层实现，不在 L1 签名里出现。
+
+### 14.4 L0 / SML 原生体验层（2026-11-18 用户裁决）
+
+**产品定位修正**：`smldb` 第一目标是**易用、0 基础的边缘数据库**，结合 SML 的优点；
+企业数据库不是目标。内容寻址、分块、秒传、FTS、集群共识、企业鉴权、`yug` 对接都不是 L0 前置。
+
+**一句话**：单文件即数据库、路径即键、SML 文档原生可读写；用户不需要懂 SQL、后端、连接串、加密配置。
+
+**依赖边界（守 D3）**：核心 `smldb` 只依赖 `amberice`，不知道 `swsml` / `sml-parse`。
+L0 是**单独 crate**（工作名 `smldb-lite`，命名可改）：依赖核心 `smldb` 与 `sml`（`swsml`），
+负责把 `Value` / 载荷映射成 `Doc`；`swml` 门面可按 §0.6 惯例再选择是否再导出。
+不得为了 L0 把解析器塞回 `smldb` 核心。
+
+**L0 API 草案**（属于 `smldb-lite`，2026-11-18 用户裁决）：
+
+```rust
+let db = DB::open("app.smdb")?;              // 单文件、零配置；不暴露 Backend / SQL
+db.put("config.swl", value)?;                // put：写 SML Value
+db.put("assets/logo.png", bytes)?;           // put：写任意载荷（不是 SML 文档）
+let got = db.get("config.swl")?;             // get：返回 Payload，不强制解释成 SML
+match got {
+    Payload::Sml(v) => { /* SML 文档：Value */ }
+    Payload::Blob(bytes) => { /* 非 SML：按载荷处理 */ }
+}
+for e in db.list("rooms/")? { /* 只给路径 + 标题等轻量元数据 */ }
+```
+
+`Payload` 是 L0 的唯一读取返回类型（`Sml(Value)` / `Blob(Vec<u8>)`）：
+**非 SML 内容不是错误，是载荷**。`put` 接受 `Value` 或字节 / 载荷，
+按路径后缀与写入类型决定 `Meta.format`；读回时按存储的 `format` 还原，不猜。
+
+**自动格式选择**（按路径后缀，用户不感知）：
+
+| 路径后缀 | 存储内容 | 上层行为 |
+|---|---|---|
+| `.swl` | SML 文本 / canonical 文本 | 用 `sml` 解析与字段访问；可读、可 diff |
+| `.ambr` | 容器字节 | 直接存；如容器载荷是 SML，可读回 `Payload::Sml`，否则 `Payload::Blob` |
+| 其它 | 任意字节 | `Payload::Blob`；`Meta.format` 记录后缀 |
+
+**@contract 的作用**：L0 默认只做“存 / 取 / 列”；契约校验是**显式入口**
+（如 `put_checked` / `Contracts` 开关），不能让新手第一次写就必须理解契约。
+默认值、类型校验等 SML 优点通过可选入口暴露，遵循“用多少学多少”。
+
+**错误信息**：用“路径 / 文档 / 契约”语言，不用 SQL / 表 / 后端术语。
+典型：`路径不能是 .. 段`、`这个 .swl 文档有字段类型错误`，不出现 `constraint failed`。
+
+**边缘约束**：本地文件、离线可用、单进程嵌入、无守护进程、无 SQL、无连接串；
+小依赖默认档；大对象 / blob / 集群 / 容灾是可选能力，按 §14 四层下潜逐步出现。
+
+**已裁的三点**：L0 独立 crate（工作名 `smldb-lite`）｜ 方法名 `put` / `get` ｜
+非 SML 内容按 `Payload::Blob` 载荷返回、不当错误。
+
 **待蒸馏的落点（拍板前要回答的）**：
+- `smldb-lite` 的正式 crate 名 / 发布名（`publish = false` 随 v5 一起评估）。
 - 每层的真正**触发条件**和**目标用户**如何划分（什么时候该用 L1 而非 L0、何时该上 L2）？
-- L1 的 `Store` 与 §13.2「路径即键、文档即值」是否就是同一层（疑似一致，需确认是否合并）？
+- `Payload::Sml(Value)` 的 `Value` 用 `sml_value::Value` 还是 `swsml` 再导出类型（两者同型）。
 - L2 的 `find()` 链与 §7 既有的「选择器」语法如何统一表达、还是两套并存？
-- `raw` 的劝退命名具体形式（`raw`/`escape_hatch`/`unsafe` 风格），以及若被滥用如何兜底？
-- API 覆盖矩阵：四层各需要哪些方法、返回类型、错误处理，写成可验收的签名清单。
+- `raw` 的劝退命名具体形式，以及若被滥用如何兜底？
+- API 覆盖矩阵：L0 / L2 / L3 各需要哪些方法、返回类型、错误处理。
+- 内容寻址去重 / 分块 / 秒传、可选加密层、`yug` 的守护 / 监控 / 上报接口：另立设计片。
 
 
 ---
@@ -506,7 +643,7 @@ store.raw(|conn| conn.prepare("..."))?      // 文档标注「需懂 SQL」
 | **T7 五端** | JS / Lua 解码器（只读 `VALUE` 段 + 透传载荷）+ 一致性用例 | 同一 `.ambr` 五端读出同树；载荷字节原样 |
 
 **依赖关系**：T0 是 T1 的前置（没有 canonical 就没有幂等与签名）；T2 依赖 T1；T3–T5 可并行；T6/T7 依赖 T2。
-| **T8 第一刀** ✅ 已落（2026-11-17） | `rust/smldb`：Turso（`libsql` core）后端，`.ambr` BLOB 校验后整块入库、拥有 `Doc`、按 path 精确取回 / 标签反查 / 删除；`schema.rs` 的 `docs` / `doc_tags` 在开库时实际建表 | `cargo test -p smldb` 5 例：往返字节一致、标签去重排序、重复 path 与坏 BLOB 拒绝、删除清索引。CI 逐 crate 清单已加 |
+| **T8 第一刀** ✅ 已落（2026-11-17/18） | `rust/smldb`：Turso（`libsql` core）后端 + `Backend` 接口；L1 = 任意字节 `Doc`、`Meta{format,size,hash,…}`、`Entry`、path 主键 CRUD、前缀列元数据、标签反查、删除；`schema.rs` 的 `docs` / `doc_tags` 在开库时实际建表 | `cargo test -p smldb` 10 例：往返字节一致、默认 Meta、显式 Meta、前缀列表、路径规则、重复 path、删除清索引、泛型后端接口。CI 逐 crate 清单已加 |
 | **T8 后续** ⬜ | `content` 由 `extract_text()` 生成、FTS、CSS 选择器、Sidecar / 写策略、CLI | 等 `extract_text()` 与选择器语法定稿；阈值数字不可引用（文件级 draft） |
 
 **明确不在阶段内**：SIMD（`format.md §8`，等 profile 证明）、FTS 索引（D13）。

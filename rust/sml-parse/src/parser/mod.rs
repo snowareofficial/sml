@@ -473,7 +473,7 @@ impl<'a> Parser<'a> {
             self.next(); // `name`
             self.next(); // `:`
             return match self.next() {
-                Some(Tok::Word(s)) | Some(Tok::Str(s)) => Ok(Some(s.into_owned())),
+                Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => Ok(Some(s.into_owned())),
                 other => Err(SmlError::from_code_title(E_EXT_003).with_detail(format!(
                     "扩展指令 `@{fname}` 的 `name:` 后须值，得 {other:?}"
                 ))),
@@ -802,7 +802,7 @@ impl<'a> Parser<'a> {
                 // （P2-7：裸词逗号会凭空拆出第二个键）。
                 let looks_like_field_sep = matches!(
                     self.toks.get(self.i + 1),
-                    Some(Tok::Word(_)) | Some(Tok::Str(_))
+                    Some(Tok::Word(_)) | Some(Tok::Str(_)) | Some(Tok::PlainStr(_))
                 ) && matches!(self.toks.get(self.i + 2), Some(Tok::Colon));
                 if looks_like_field_sep {
                     self.next();
@@ -827,7 +827,7 @@ impl<'a> Parser<'a> {
             _ => {
                 // key
                 let key = match self.next() {
-                    Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                    Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                     other => {
                         // 位置指向**刚消费掉的那个 token**（游标已越过它）。
                         let pos = self.i.saturating_sub(1);
@@ -1049,7 +1049,7 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                     k += 1;
                 }
-                Tok::Word(_) | Tok::Str(_) if depth == 0 => {
+                Tok::Word(_) | Tok::Str(_) | Tok::PlainStr(_) if depth == 0 => {
                     if matches!(toks.get(k + 1), Some(Tok::Colon)) {
                         break; // 新字段的起点
                     }
@@ -1474,7 +1474,7 @@ impl<'a> Parser<'a> {
     /// 解释（段类型、越界等）仍归 `Path` / `write_target`，两件事别混。
     fn take_featag_target_text(&mut self, name: &str) -> Result<String, SmlError> {
         let mut raw = match self.next() {
-            Some(Tok::Word(s)) | Some(Tok::Str(s)) => s.into_owned(),
+            Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s.into_owned(),
             other => {
                 return Err(SmlError::from_code_title(E_CONTRACT_020)
                     .with_detail(format!("`{name}` 的 `->` 后须落点，得 {other:?}")))
@@ -1758,7 +1758,7 @@ impl<'a> Parser<'a> {
                     cont: Cont::Field { key: key.to_string(), key_idx, when },
                 }))
             }
-            Some(tok @ (Tok::Word(_) | Tok::Str(_))) => {
+            Some(tok @ (Tok::Word(_) | Tok::Str(_) | Tok::PlainStr(_))) => {
                 let v = match tok {
                     Tok::Word(w) => coerce_word(&w, &self.fragments, self.features, &self.ns_prefix(), Some(&self.env))?,
                     Tok::Str(s) => {
@@ -1770,6 +1770,9 @@ impl<'a> Parser<'a> {
                         }
                         Value::Str(self.interp_str(&s))
                     }
+                    // 单引号族（`lex.quotes`）：**不插值也不受 env 门控约束** ——
+                    // `'${x}'` / `'$env.X'` 里的 `$` 都是字面量，这是该形态的定义。
+                    Tok::PlainStr(s) => Value::Str(s.into_owned()),
                     _ => unreachable!(),
                 };
                 self.next();
@@ -1821,9 +1824,12 @@ impl<'a> Parser<'a> {
                     )?);
                     self.next();
                 }
-                Tok::Str(_) => {
-                    if let Some(Tok::Str(s)) = self.next() {
-                        args.push(Value::Str(s.into_owned()));
+                Tok::Str(_) | Tok::PlainStr(_) => {
+                    match self.next() {
+                        Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => {
+                            args.push(Value::Str(s.into_owned()))
+                        }
+                        _ => {}
                     }
                 }
                 _ => break,
@@ -1996,9 +2002,12 @@ impl<'a> Parser<'a> {
                     Ok(Step::Continue)
                 }
             }
-            Some(&Tok::Str(_)) => {
-                if let Some(Tok::Str(s)) = self.next() {
-                    arr.push(Value::Str(s.into_owned()));
+            Some(&Tok::Str(_)) | Some(&Tok::PlainStr(_)) => {
+                match self.next() {
+                    Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => {
+                        arr.push(Value::Str(s.into_owned()))
+                    }
+                    _ => {}
                 }
                 Ok(Step::Continue)
             }
@@ -2014,14 +2023,14 @@ impl<'a> Parser<'a> {
     /// - **`!名[ … ]` 区**：遇到 `[` 就按括号配平跳过去（配不平 ⇒ 不是块头，回落旧路径）；
     /// - **区的终止符 `,`**。
     fn bare_block_ahead(&self) -> bool {
-        if !matches!(self.peek(), Some(Tok::Word(_)) | Some(Tok::Str(_))) {
+        if !matches!(self.peek(), Some(Tok::Word(_)) | Some(Tok::Str(_)) | Some(Tok::PlainStr(_))) {
             return false;
         }
         let featag = self.features.has(Feature::Featag);
         let mut probe = self.i;
         while probe < self.toks.len() {
             match &self.toks[probe] {
-                Tok::Word(_) | Tok::Str(_) => probe += 1,
+                Tok::Word(_) | Tok::Str(_) | Tok::PlainStr(_) => probe += 1,
                 Tok::Comma if featag => probe += 1,
                 Tok::LBrack if featag => {
                     // 只数 [ ] / { } 的深度：配不平就当「不是块头」，交回旧路径报旧错

@@ -13,8 +13,8 @@ use sml_codes::{
 };
 use sml_feature::{Feature, FeatureSet};
 use sml_lex::{
-    Span, Tok, TokOwned, advance_line, compute_block_comment_spans, compute_string_spans,
-    line_starts_in_string, tokenize, tokenize_spans,
+    Span, Tok, TokOwned, advance_line, compute_block_comment_spans_with,
+    compute_string_spans_with, line_starts_in_string, tokenize_spans_with, tokenize_with,
 };
 
 use crate::{
@@ -70,16 +70,16 @@ pub fn resolve_includes_spans<'a>(
     base: &Path,
     features: FeatureSet,
 ) -> Result<(Vec<Tok<'a>>, Option<Vec<Span>>), SmlError> {
-    let string_spans = compute_string_spans(text);
+    let string_spans = compute_string_spans_with(text, features);
     let mut has_include = false;
-    for seg in segments(text, &string_spans) {
+    for seg in segments(text, &string_spans, features) {
         if parse_include_line(seg, features)?.is_some() {
             has_include = true;
             break;
         }
     }
     if !has_include {
-        let (toks, spans) = tokenize_spans(text)?;
+        let (toks, spans) = tokenize_spans_with(text, features)?;
         return Ok((toks, Some(spans)));
     }
     let toks = resolve_includes(text, base, features)?;
@@ -110,7 +110,7 @@ pub fn expand_includes<'a>(
         SmlError::from_code_msg(E_INCLUDE_010)
             .with_detail(format!("{}（{e}）", base.display()))
     })?;
-    let spans = compute_string_spans(text);
+    let spans = compute_string_spans_with(text, features);
 
     // —— 快速路径：整篇**没有** include 指令 ⇒ 整篇词法一次，不进逐段循环 ——
     //
@@ -119,14 +119,14 @@ pub fn expand_includes<'a>(
     // 多行块注释 / 多行字符串自然全部处理正确）。
     {
         let mut has_include = false;
-        for seg in segments(text, &spans) {
+        for seg in segments(text, &spans, features) {
             if parse_include_line(seg, features)?.is_some() {
                 has_include = true;
                 break;
             }
         }
         if !has_include {
-            out.extend(tokenize(text)?);
+            out.extend(tokenize_with(text, features)?);
             return Ok(());
         }
     }
@@ -136,7 +136,7 @@ pub fn expand_includes<'a>(
     // 现在按**段**遍历：跨行单元与它所在的那些行粘成一段，段内是自洽的词法单元（见 `segments`）。
     // 顺带把"字符串/注释里写一行 `include \"x.sml\"` 被真的展开"这条也堵住了：
     // 那种行所在段的**开头**不是 `include`，`parse_include_line` 自然返回 `None`。
-    for line in segments(text, &spans) {
+    for line in segments(text, &spans, features) {
         match parse_include_line(line, features)? {
             Some(targets) => {
                 if !features.has(Feature::Include) {
@@ -219,7 +219,7 @@ pub fn expand_includes<'a>(
             }
             None => {
                 // 非 include 行：直接 tokenize 该行并追加（保持行级语义，零拷贝）
-                let line_toks = tokenize(line).map_err(|e| {
+                let line_toks = tokenize_with(line, features).map_err(|e| {
                     SmlError::from_code_msg(E_INCLUDE_011)
                         .with_detail(format!("{e}（于行：{line}）"))
                 })?;
@@ -240,8 +240,12 @@ pub fn expand_includes<'a>(
 /// 它同时取代了原先"这一行是否在多行字符串内部"的判据（`line_starts_in_string`）：
 /// 跨行单元所在的段，其**开头**必然不是 `include`，于是 `parse_include_line` 自然返回
 /// `None` —— **注释里伪造的 include 不会被读文件**（与字符串内伪造 include 同等防护）。
-fn segments<'a>(text: &'a str, string_spans: &[(usize, usize)]) -> Vec<&'a str> {
-    let comment_spans = compute_block_comment_spans(text);
+fn segments<'a>(
+    text: &'a str,
+    string_spans: &[(usize, usize)],
+    features: FeatureSet,
+) -> Vec<&'a str> {
+    let comment_spans = compute_block_comment_spans_with(text, features);
     let mut multi: Vec<(usize, usize)> = string_spans
         .iter()
         .chain(comment_spans.iter())
@@ -287,14 +291,14 @@ pub fn filter_top_level_keys<'a>(toks: Vec<Tok<'a>>, keys: &[String]) -> Vec<Tok
     let n = toks.len();
     while i < n {
         // 顶层必须是键（Word/Str）起始；非键 token 原样保留以免破坏结构
-        if !matches!(toks[i], Tok::Word(_) | Tok::Str(_)) {
+        if !matches!(toks[i], Tok::Word(_) | Tok::Str(_) | Tok::PlainStr(_)) {
             out.push(toks[i].clone());
             i += 1;
             continue;
         }
         let key_name = match &toks[i] {
             Tok::Word(w) => w.clone(),
-            Tok::Str(s) => s.clone(),
+            Tok::Str(s) | Tok::PlainStr(s) => s.clone(),
             _ => unreachable!(),
         };
         // 计算该顶层条目 [i, j) 的结束位置
@@ -389,7 +393,7 @@ pub fn expand_file_tokens(
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     // 剥离子文件内的版本/特性指令行，避免污染 token 流。
     // 多行字符串内部的行不算指令，须跳过（否则会破坏字符串数据，如 "line\n@version\n..."）。
-    let spans = compute_string_spans(content);
+    let spans = compute_string_spans_with(content, features);
     let mut line_start = 0usize;
     let cleaned: String = content
         .lines()
@@ -414,6 +418,7 @@ pub fn expand_file_tokens(
 #[cfg(test)]
 mod tests {
     use super::segments;
+    use sml_feature::FeatureSet;
     use sml_lex::{compute_block_comment_spans, compute_string_spans};
 
     /// 朴素参照：对每个字节全扫跨行单元区间（本次优化**前**的写法）。
@@ -465,7 +470,7 @@ mod tests {
         for c in cases() {
             let sp = compute_string_spans(c);
             assert_eq!(
-                segments(c, &sp),
+                segments(c, &sp, FeatureSet::baseline()),
                 naive_segments(c, &sp),
                 "切段结果与朴素实现不一致，输入：{c:?}"
             );

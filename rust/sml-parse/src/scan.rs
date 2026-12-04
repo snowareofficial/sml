@@ -13,13 +13,13 @@ use sml_feature::{
     edition_by_codename, Edition, EditionStatus, FEATURES, Feature, FeatureMode, FeatureNameError,
     FeatureSet,
 };
-use sml_lex::{Tok, compute_string_spans, line_starts_in_string, tokenize};
+use sml_lex::{Tok, compute_string_spans_with, line_starts_in_string, tokenize_with};
 use sml_include::strip_line_comment;
 
 /// The token's string content (`Word` / `Str` yield their text; anything else yields `""`) ｜ 取出 token 的字符串内容。
 pub fn tok_word(t: &Tok) -> String {
     match t {
-        Tok::Word(s) | Tok::Str(s) => s.clone().into_owned(),
+        Tok::Word(s) | Tok::Str(s) | Tok::PlainStr(s) => s.clone().into_owned(),
         _ => String::new(),
     }
 }
@@ -80,7 +80,10 @@ pub fn apply_feature_directive(
     touched: &mut FeatureSet,
 ) -> Result<bool, SmlError> {
     let content = strip_line_comment(line).trim();
-    let toks = match tokenize(content) {
+    // 指令行本身按**基线**判据词法（`'` 是普通字符）：`@feature` 是元数据，
+    // 不该因为「声明了什么特性」而改变自己的词法结果 —— 否则同一行在不同轮次
+    // 解析结果不同，两趟迭代就不收敛了。
+    let toks = match tokenize_with(content, FeatureSet::baseline()) {
         Ok(t) => t,
         Err(_) => return Ok(false),
     };
@@ -268,6 +271,41 @@ fn needs_trailing_newline(raw: &str) -> bool {
 type StrippedFeatures = (String, FeatureSet, FeatureSet, FeatureMode, Option<Edition>, bool);
 
 pub fn strip_features(text: &str) -> Result<StrippedFeatures, SmlError> {
+    strip_features_with(text, FeatureSet::baseline())
+}
+
+/// 带「基线特性集」的版本：`base` 只用于**判断字符串区间**（即 `lex.quotes` 位）。
+///
+/// 为什么需要两趟：`@feature enable lex.quotes` 本身要**先被剥离**才知道它开了这个
+/// 特性，而剥离时要判断「这行 `@` 是否落在字符串里」—— 那个判据又依赖该特性。
+/// 解法是迭代到不动点（最多 3 轮）：第一趟按基线扫，若文档声明开了引号族就带着
+/// 它重扫一遍（此时 `'…'` 里的 `@feature` 行不再被当指令）。绝大多数文档一轮就收敛。
+pub fn strip_features_with(
+    text: &str,
+    base: FeatureSet,
+) -> Result<StrippedFeatures, SmlError> {
+    let mut scan_feats = base;
+    let mut last = strip_features_pass(text, scan_feats)?;
+    for _ in 0..3 {
+        let declared = last.1.has(Feature::LexQuotes);
+        if declared == scan_feats.has(Feature::LexQuotes) {
+            break;
+        }
+        scan_feats = if declared {
+            scan_feats.with(Feature::LexQuotes)
+        } else {
+            scan_feats.without(Feature::LexQuotes)
+        };
+        last = strip_features_pass(text, scan_feats)?;
+    }
+    Ok(last)
+}
+
+/// 单趟剥离：`span_features` 只决定「哪些区间算字符串」。
+fn strip_features_pass(
+    text: &str,
+    span_features: FeatureSet,
+) -> Result<StrippedFeatures, SmlError> {
     // ⚡ 快路径：`feature` 一词都不在文本里 ⇒ 不可能有 `@feature`（含 `@ feature` 写法）。
     // 逐行 push_str、字符串区间表、等长替换全可跳过；判据保守，误命中只会走慢路径。
     // ｜ Conservative gate; a false positive merely falls back to the line loop.
@@ -312,7 +350,7 @@ pub fn strip_features(text: &str) -> Result<StrippedFeatures, SmlError> {
         // 多行字符串内的行（如 `note: "..."` 跨行）里的 `@feature` 不是指令，跳过以免破坏数据。
         // 先做一次**零成本**的候选判断（首字符是 `@`），命中才需要字符串区间表。
         if line.trim_start().starts_with('@') {
-            let spans = spans.get_or_insert_with(|| compute_string_spans(text));
+            let spans = spans.get_or_insert_with(|| compute_string_spans_with(text, span_features));
             if !line_starts_in_string(text, line_start, spans) {
                 match apply_feature_directive(line, &mut feats, &mut mode, &mut base, &mut touched) {
                     Ok(true) => {
@@ -496,8 +534,9 @@ fn resolve_version_decl(decl: &VersionDecl) -> Result<Edition, SmlError> {
 /// `version` 是保留字：不允许作为片段名（`@version { }`）使用。
 pub fn version_directive(line: &str) -> Result<Option<VersionDecl>, SmlError> {
     let content = strip_line_comment(line).trim();
-    // 词法失败的行（如未闭合引号）不是版本声明，交由主解析器报更准确的错
-    let toks = match tokenize(content) {
+    // 词法失败的行（如未闭合引号）不是版本声明，交由主解析器报更准确的错。
+    // 同 `apply_feature_directive`：指令行恒用基线判据。
+    let toks = match tokenize_with(content, FeatureSet::baseline()) {
         Ok(t) => t,
         Err(_) => return Ok(None),
     };
@@ -521,7 +560,7 @@ pub fn version_directive(line: &str) -> Result<Option<VersionDecl>, SmlError> {
     let mut decl = VersionDecl::default();
     for (idx, t) in rest.iter().enumerate() {
         match t {
-            Tok::Str(s) => {
+            Tok::Str(s) | Tok::PlainStr(s) => {
                 // 引号串既可能是数字（`@version "4"`，历史写法），也可能是代号
                 if Edition::parse(s).is_some() {
                     if decl.literal.replace(s.clone().into_owned()).is_some() {
@@ -609,7 +648,13 @@ pub fn strip_version(text: &str) -> Result<(String, Option<Edition>), SmlError> 
         // 又把「一定为 Some」这个不变量藏进 unwrap（改坏前半句就会 panic）。
         // ｜ Parse once; the old code called version_directive twice and unwrapped.
         let direct_decl = if line.trim_start().starts_with('@') {
-            let spans = spans.get_or_insert_with(|| compute_string_spans(text));
+            // ⚠️ 这里刻意用**基线**判据（引号族关闭）：`@version` 的剥离发生在
+            // 「文档声明了哪些特性」之前，此时还没有 `lex.quotes` 位可依。
+            // 后果与边界：`"…"` 跨行串里的 `@version` 照旧跳过（基线也认双引号）；
+            // 只有「用 `'…'` 把一行 `@version` 包起来」这一种写法仍按裸词处理 ——
+            // 见 `docs/swsml/spec/value-layout.md` 附录 A.6 的登记。
+            let spans =
+                spans.get_or_insert_with(|| compute_string_spans_with(text, FeatureSet::baseline()));
             if line_starts_in_string(text, line_start, spans) {
                 None
             } else {

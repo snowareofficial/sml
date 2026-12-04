@@ -42,7 +42,7 @@ impl<'a> Parser<'a> {
                     // —— 契约体指令：当前仅 `@requires` ——
                     self.next(); // 消费 @
                     let dir = match self.next() {
-                        Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                        Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                         _ => return Err(SmlError::from_code_msg(E_PARSE_011)),
                     };
                     if dir == "requires" {
@@ -54,7 +54,7 @@ impl<'a> Parser<'a> {
                                 Some(Tok::Comma) => {
                                     self.next();
                                 }
-                                Some(Tok::Word(w)) | Some(Tok::Str(w)) => {
+                                Some(Tok::Word(w)) | Some(Tok::Str(w)) | Some(Tok::PlainStr(w)) => {
                                     // 该词后跟冒号 ⇒ 它是下一个字段名，`@requires` 列表到此结束
                                     if matches!(self.peek_at(1), Some(Tok::Colon)) {
                                         break;
@@ -136,7 +136,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     let key = match self.next() {
-                        Some(Tok::Word(s)) | Some(Tok::Str(s)) => s,
+                        Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => s,
                         other => {
                             return Err(SmlError::from_code_title(E_PARSE_006)
                                 .with_detail(format!("契约字段期望键，得 {other:?}")))
@@ -253,7 +253,7 @@ impl<'a> Parser<'a> {
                             Some(Tok::Comma) => {
                                 self.next();
                             }
-                            Some(Tok::Word(s)) | Some(Tok::Str(s)) => {
+                            Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => {
                                 vals.push(s.into_owned());
                                 self.next();
                             }
@@ -288,7 +288,7 @@ impl<'a> Parser<'a> {
                             self.next();
                         }
                         match self.peek().cloned() {
-                            Some(Tok::Word(s)) | Some(Tok::Str(s)) => {
+                            Some(Tok::Word(s)) | Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => {
                                 rest = s.into_owned();
                                 self.next();
                             }
@@ -411,7 +411,9 @@ impl<'a> Parser<'a> {
                                 &self.ns_prefix(),
                                 Some(&self.env),
                             )?,
-                            Some(Tok::Str(s)) => Value::Str(s.into_owned()),
+                            Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => {
+                                Value::Str(s.into_owned())
+                            }
                             other => {
                                 return Err(SmlError::from_code_title(E_PARSE_021).with_detail(format!("default 期望值，得 {other:?}")))
                             }
@@ -485,6 +487,7 @@ impl<'a> Parser<'a> {
                 &self.ns_prefix(),
                 Some(&self.env),
             )?,
+            // 会插值的双引号族
             Some(Tok::Str(s)) => {
                 if s.contains("$env.") && !self.features.has(Feature::Env) {
                     return Err(SmlError::from_code_msg(E_FEATURE_002)
@@ -492,6 +495,8 @@ impl<'a> Parser<'a> {
                 }
                 Value::Str(self.interp_str(&s))
             }
+            // 不插值的单引号族：内容即值（`'${x}'` 的 `$` 是字面量）
+            Some(Tok::PlainStr(s)) => Value::Str(s.into_owned()),
             // 调用方已判过是单标量；到这里说明判据与实现不一致，按原码报错。
             _ => return Err(SmlError::from_code_msg(E_PARSE_008)),
         };
@@ -510,7 +515,7 @@ impl<'a> Parser<'a> {
                     Some(&self.env),
                 )
             }
-            Some(Tok::Str(s)) => {
+            Some(Tok::Str(s)) | Some(Tok::PlainStr(s)) => {
                 self.next();
                 Ok(Value::Str(s.into_owned()))
             }

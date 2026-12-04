@@ -1,13 +1,13 @@
 # feature 命名空间与版本位
 
-> **产品线** swsml ｜ **状态** current ｜ **最后核对** 2026-11-06
+> **产品线** swsml ｜ **状态** current ｜ **最后核对** 2026-11-21
 >
 > 特性名的命名规则：`FEATURES` 表里的全部特性归 4 个域（`lex` / `mod` / `type` / `flow`），新增特性必须带域前缀；
 > v5 版本位的语义约束。施工清单与 v5 落地步骤见 `../plan/features-plan.md`；元数据在 `docs/meta.sml`。
 
 ## 1. 现状（实测，`rust/sml-feature/src/lib.rs`）
 
-**20 个特性**，名字与位序同表（`FEATURES`），位序 = 枚举判别值，**只追加不重排**
+**21 个特性**，名字与位序同表（`FEATURES`），位序 = 枚举判别值，**只追加不重排**
 （C-ABI `sml_feature_name(bit)` 与位序、名字都绑死）。
 
 | # | 名字 | 位 | 默认 | 归属（提议） |
@@ -32,6 +32,7 @@
 | 17 | `type.featag` | 17 | ❌ opt-in | `type` |
 | 18 | `lex.ident` | 18 | ❌ opt-in | `lex` |
 | 19 | `type.weak` | 19 | ❌ opt-in | `type` |
+| 20 | `lex.quotes` | 20 | ❌ opt-in | `lex` |
 
 **版本支持矩阵（实测，见 `errors/codes.sml` 的 `E-FEATURE-004` note）**：
 
@@ -44,8 +45,10 @@
 | Lua | 仅 v1 |
 
 > **v5 边界（2026-11-16 定）**：`0.6.4` 之后新增的内容一律归 `5.0`；`0.6.9` 是 `0.7`（定稿）前最后一个 `0.6`。
-> 表里 17–19 行（`type.featag` / `lex.ident` / `type.weak`）都属于这批内容，故在 `v1`–`v4` 里只有 opt-in
-> 一条路，定稿时随 `5.0` 固化（`docs/swsml/spec/version.md` §2.1）。
+> 表里 17–20 行（`type.featag` / `lex.ident` / `type.weak` / `lex.quotes`）都属于这批内容，故在 `v1`–`v4`
+> 里只有 opt-in 一条路，定稿时随 `5.0` 固化（`docs/swsml/spec/version.md` §2.1）。
+> ⚠️ `lex.quotes`（2026-11-21 加入）**当前只有 Rust 实现**，其余四端 `@feature enable lex.quotes`
+> 报 `E-FEATURE-003`；语义见 `docs/swsml/spec/value-layout.md` 附录 A.6。
 
 ## 2. 硬约束（决定了「整理」不能怎么做）
 
@@ -60,7 +63,7 @@
 
 | 域 | 管什么 | 现有成员（仅归类，**字符串不变**） | 新增成员示例 |
 |---|---|---|---|
-| `lex` | 词法、字符串、环境 | `bareword-string` `env` `lex.ident` | —— |
+| `lex` | 词法、字符串、环境 | `bareword-string` `env` `lex.ident` `lex.quotes` | —— |
 | `mod` | 模块化、复用 | `include` `namespace` `implicit-ns` `multi-include` `glob-include` `regex-include` `ext-rewrite` `fragment` | —— |
 | `type` | 类型与契约 | `contract` `typed-block` `case-insensitive` `block-name` `type.featag` `type.weak` | —— |
 | `flow` | 求值与顶层形状 | `when` `for` `top-level-array` | —— |

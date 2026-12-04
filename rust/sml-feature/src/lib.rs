@@ -163,6 +163,23 @@ pub enum Feature {
     ///
     /// 追加在 `Ident` 之后以保位序稳定（C-ABI 位序绑定，见 `feature_names` 守护用例）。
     Weak,
+    /// **引号族**（第四个带域名的特性：`lex.quotes`）—— opt-in，默认**关**。
+    ///
+    /// 开启后 `'…'` / `'''…'''` / `"""…"""` 三种写法才是字符串字面量
+    /// （`"…"` 不受影响，恒为字符串）。关闭时它们**逐字回到旧行为**：
+    /// `'` 是普通裸词字符（`a: 'x'` 的值仍是 `"'x'"`），`"""` 被拆成
+    /// `""` + `"…"`（与既有词法器一致），因此 v1–v5 既有文档零影响。
+    ///
+    /// 为什么必须门控：`'` 在旧文档里是**合法裸词字符**（`it's`、`don't`），
+    /// 一旦无条件当引号，落单撇号会让整份文档报「未闭合字符串」——
+    /// 那是破坏性变更，不能混进已发布版本集。
+    ///
+    /// 名字带 `lex.` 域是因为它**只改词法**；域白名单见 [`FEATURE_DOMAINS`]
+    /// （只有 `lex` / `mod` / `type` / `flow`，故不能叫 `string.quotes`）。
+    ///
+    /// 追加在 `Weak` 之后以保位序稳定（C-ABI 位序绑定，见 `feature_names` 守护用例；
+    /// `src/c_abi.rs` 的 `sml_feature_name` 必须同步加一行）。
+    LexQuotes,
 }
 
 /// All registered feature names, in [`FEATURES`] order (i.e. bit order) ｜ 返回全部已注册特性的名字，顺序与 [`FEATURES`]（即特性位序）一致。
@@ -197,6 +214,8 @@ pub static FEATURES: &[(&str, Feature)] = &[
     ("lex.ident", Feature::Ident),
     // 第三个带域名：`type.weak`（弱声明族，见 `docs/swsml/spec/weakbind.md`）
     ("type.weak", Feature::Weak),
+    // 第四个带域名：`lex.quotes`（单引号 / 三引号字符串族，词法层）
+    ("lex.quotes", Feature::LexQuotes),
 ];
 
 /// 特性名的**封闭域白名单**（`docs/swsml/spec/features.md` §3，用户 2026-11-03 定死四个域）。

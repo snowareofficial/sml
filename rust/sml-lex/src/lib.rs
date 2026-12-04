@@ -56,7 +56,15 @@ pub enum Tok<'a> {
     /// 当成片段体消费掉（`@` + `mailer { .. }` 与 `@mailer { .. }`
     /// 的 token 流完全相同），导致内容被静默丢弃且不报错。
     BareAt,
-    Str(Cow<'a, str>),   // 引号串：无转义时借原文，含转义时解码为 Owned
+    /// 引号串（**会插值**）：`"…"` / `"""…"""`。无转义时借原文，含转义时解码为 Owned。
+    Str(Cow<'a, str>),
+    /// 引号串（**不插值**）：`'…'` / `'''…'''`（需特性 `lex.quotes`）。
+    ///
+    /// 与 [`Tok::Str`] 的唯一区别是**解析器不得再做 `${var}` / `$env.NAME` 替换**：
+    /// 内容已按各自规则解码（`'…'` 只认 `\\` `\'`；`'''…'''` 完全原样），
+    /// 故 `'${x}'` 的值就是字面量 `${x}`。单列一个变体而不是塞标志位，
+    /// 是为了让所有消费 `Tok` 的地方**必须显式表态**（漏一处就是静默错解）。
+    PlainStr(Cow<'a, str>),
     Word(Cow<'a, str>),  // 裸词：连续切片时借原文，注释穿插时 Owned
 }
 
@@ -83,6 +91,7 @@ impl Tok<'_> {
             Tok::At => Tok::At,
             Tok::BareAt => Tok::BareAt,
             Tok::Str(s) => Tok::Str(Cow::Owned(s.into_owned())),
+            Tok::PlainStr(s) => Tok::PlainStr(Cow::Owned(s.into_owned())),
             Tok::Word(w) => Tok::Word(Cow::Owned(w.into_owned())),
         }
     }
@@ -104,6 +113,7 @@ pub struct Span {
 /// 这样扫描逻辑里的 `next()` / `peek()` / `by_ref()` **一处都不用改**，
 /// 位置自动跟着走 —— 手写「每个消费点都 +len」迟早漏一处，漏了就是静默错位。
 struct PosChars<'a> {
+    text: &'a str,
     it: std::str::Chars<'a>,
     pos: usize,
     peeked: Option<char>,
@@ -112,10 +122,22 @@ struct PosChars<'a> {
 impl<'a> PosChars<'a> {
     fn new(s: &'a str) -> Self {
         Self {
+            text: s,
             it: s.chars(),
             pos: 0,
             peeked: None,
         }
+    }
+    /// 直接跳到字节偏移 `offset`（必须 ≥ 当前 pos 且在字符边界上）。
+    ///
+    /// 引号串是**整段**扫完的（`scan_string_at`），逐字符再走一遍既浪费又容易
+    /// 把「转义对内不闭合」的判据走岔 —— 这里一次跳到字面量末尾。
+    fn advance_to(&mut self, offset: usize) {
+        debug_assert!(offset >= self.pos, "游标只能前进");
+        debug_assert!(self.text.is_char_boundary(offset), "偏移必须在字符边界");
+        self.peeked = None;
+        self.it = self.text[offset..].chars();
+        self.pos = offset;
     }
     fn bump(&mut self) -> Option<char> {
         let c = match self.peeked.take() {
@@ -193,6 +215,203 @@ fn break_contiguity(text: &str, word_start: Option<usize>, owned: &mut Option<St
     }
 }
 
+// ===========================================================================
+// 字符串字面量：**唯一**的扫描判据
+//
+// 为什么必须只有一份：`tokenize*`（真解析）与 `compute_string_spans*`（判断
+// 「这行 `@feature` 是不是落在字符串里」）曾各写一份 —— 前者只认 `"`，后者
+// 还认 `'` / `'''` / `"""`。于是 `a: it's` 里落单的撇号会让区间表一路延到
+// 下一行指令（2026-11-21 实锤：`@feature disable env` 被静默吞掉）。
+// 两份判据一天不合并，这类「同一端自己跟自己打架」的坑就会反复出现。
+// ===========================================================================
+
+/// 引号串的四种写法 ｜ the four string literal forms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrKind {
+    /// `"…"`：转义 `\n \t \r \0 \" \\ \uXXXX \u{…}`，会插值。
+    Double,
+    /// `'…'`：转义**只有** `\\` 与 `\'`（其余反斜杠原样保留），不插值。
+    Single,
+    /// `"""…"""`：转义与插值同 [`StrKind::Double`]，内部允许单个 `"`。
+    TripleDouble,
+    /// `'''…'''`：**完全原样**（无转义、无插值）。
+    TripleSingle,
+}
+
+impl StrKind {
+    /// 是否有反斜杠转义（`'''…'''` 没有）。
+    pub fn has_escapes(self) -> bool {
+        !matches!(self, StrKind::TripleSingle)
+    }
+
+    /// 是否要做 `${var}` / `$env.NAME` 插值（单引号族一律不插值）。
+    pub fn interpolates(self) -> bool {
+        matches!(self, StrKind::Double | StrKind::TripleDouble)
+    }
+
+    /// 是否三引号形式。
+    pub fn is_triple(self) -> bool {
+        matches!(self, StrKind::TripleDouble | StrKind::TripleSingle)
+    }
+}
+
+/// 一次字符串扫描的结果。偏移全是**字节**、左闭右开。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrScan {
+    pub kind: StrKind,
+    /// 内容起点（开引号之后）。
+    pub content_start: usize,
+    /// 内容终点（闭合引号起点；未闭合时 = `text.len()`）。
+    pub content_end: usize,
+    /// 整个字面量的终点（闭合引号之后；未闭合时 = `text.len()`）。
+    pub end: usize,
+    /// 是否找到了闭合引号。
+    pub closed: bool,
+}
+
+/// **唯一**的字符串扫描函数：从 `start` 处尝试读一个字面量。
+///
+/// 判据（写死在这里，`tokenize*` 与 `compute_string_spans*` 只准调它）：
+/// - 同一位置连续 **≥3 个同类引号** ⇒ 三段串，消耗 3 个，**余下的引号属于内容**
+///   （`""""` = 三段串开始 + 内容首字符 `"`）；
+/// - 恰好 2 个 ⇒ 普通串立刻闭合 ⇒ 空串（`""` / `''`）；
+/// - 1 个 ⇒ 普通串；
+/// - 三段串以**最先出现的三个同类引号**结束（会跳过转义对，故 `\"` 不算闭合）；
+/// - 未闭合 ⇒ `closed = false`，`end = text.len()`（由调用方报 `E-LEX-001`）。
+///
+/// `'` 族只在 `features` 含 [`Feature::LexQuotes`] 时才是字面量；否则返回 `None`
+/// ⇒ 调用方按普通词字符处理（特性关闭时与旧词法器逐字一致）。
+pub fn scan_string_at(text: &str, start: usize, features: FeatureSet) -> Option<StrScan> {
+    let b = text.as_bytes();
+    let q = *b.get(start)?;
+    if q != b'"' && q != b'\'' {
+        return None;
+    }
+    if q == b'\'' && !features.has(Feature::LexQuotes) {
+        return None;
+    }
+    let triple = start + 2 < b.len() && b[start + 1] == q && b[start + 2] == q;
+    let kind = match (q, triple) {
+        (b'"', false) => StrKind::Double,
+        (b'"', true) => StrKind::TripleDouble,
+        (_, false) => StrKind::Single,
+        (_, true) => StrKind::TripleSingle,
+    };
+    let content_start = start + if triple { 3 } else { 1 };
+    let escapes = kind.has_escapes();
+    let mut i = content_start;
+    while i < b.len() {
+        let closes = if triple {
+            b[i] == q && i + 2 < b.len() && b[i + 1] == q && b[i + 2] == q
+        } else {
+            b[i] == q
+        };
+        if closes {
+            let close_len = if triple { 3 } else { 1 };
+            return Some(StrScan {
+                kind,
+                content_start,
+                content_end: i,
+                end: i + close_len,
+                closed: true,
+            });
+        }
+        if escapes && b[i] == b'\\' {
+            // 转义对整体跳过：`\"` / `\'` 不构成闭合引号
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    Some(StrScan {
+        kind,
+        content_start,
+        content_end: b.len(),
+        end: b.len(),
+        closed: false,
+    })
+}
+
+/// 解码 `'…'` 的内容：**只**认 `\\` 与 `\'`，其余反斜杠原样保留。
+fn unescape_single(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut it = content.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next() {
+                Some(n @ ('\\' | '\'')) => out.push(n),
+                Some(other) => {
+                    // `\n` / `\q` 之类：不是本形态的转义 ⇒ 反斜杠与字符都原样保留
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl StrScan {
+    /// 按形态解码内容。返回 `Cow` 以便无转义时零拷贝。
+    ///
+    /// `'''…'''` 完全原样；`'…'` 只解 `\\` `\'`；双引号族走
+    /// [`unescape_quoted`]（与解析器的单遍快路径共用同一份转义表）。
+    pub fn decode<'a>(&self, text: &'a str) -> Result<Cow<'a, str>, SmlError> {
+        let content = &text[self.content_start..self.content_end];
+        match self.kind {
+            StrKind::TripleSingle => Ok(Cow::Borrowed(content)),
+            StrKind::Single => {
+                if content.contains('\\') {
+                    Ok(Cow::Owned(unescape_single(content)))
+                } else {
+                    Ok(Cow::Borrowed(content))
+                }
+            }
+            StrKind::Double | StrKind::TripleDouble => {
+                if content.contains('\\') {
+                    Ok(Cow::Owned(unescape_quoted(content)?))
+                } else {
+                    Ok(Cow::Borrowed(content))
+                }
+            }
+        }
+    }
+
+    /// 双引号族的**未知转义**检查（`E-LEX-004`）。
+    ///
+    /// 必须在闭合判定**之前**报，才能保持既有分工：未知转义 ⇒ 004，
+    /// 未闭合 ⇒ 001（T21 裁决）。`'…'` 与 `'''…'''` 不查（前者只有两种转义、
+    /// 其余反斜杠是字面量；后者根本没有转义）。
+    fn check_escapes(&self, text: &str) -> Result<(), SmlError> {
+        if !matches!(self.kind, StrKind::Double | StrKind::TripleDouble) {
+            return Ok(());
+        }
+        let content = &text[self.content_start..self.content_end];
+        let mut it = content.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                continue;
+            }
+            match it.next() {
+                Some(escaped) if !is_known_escape_start(escaped) => {
+                    return Err(unknown_escape_error(escaped));
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 内容末尾的反斜杠个数是否为**奇数**（= 最后一个 `\` 是「转义符后遇文件结尾」）。
+fn trailing_backslash_odd(s: &str) -> bool {
+    s.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+}
+
 /// Tokenize **and** return each token's byte range in the source ｜ 切词，**并**返回每个 token 在原文中的字节区间。
 ///
 /// 与 [`tokenize`] 是同一个扫描器、同一套判据，只是多记一份旁路区间；
@@ -201,7 +420,14 @@ fn break_contiguity(text: &str, word_start: Option<usize>, owned: &mut Option<St
 /// ⚡ `Word` / `Str` 借用原文：裸词与无转义引号串是 `Cow::Borrowed`，**零分配**；
 /// 只有注释插进词中间、或引号串含转义时才回落 `Cow::Owned`（行为逐字不变）。
 /// ｜ Borrow whenever the bytes are a contiguous slice of the source.
-pub fn tokenize_spans(text: &str) -> Result<(Vec<Tok<'_>>, Vec<Span>), SmlError> {
+///
+/// 引号族（`'…'` / `'''…'''` / `"""…"""`）由 `features` 的
+/// [`Feature::LexQuotes`] 门控；不带特性的 [`tokenize_spans`] 等价于
+/// 「未开启」⇒ 与 0.6 之前的行为逐字一致。
+pub fn tokenize_spans_with(
+    text: &str,
+    features: FeatureSet,
+) -> Result<(Vec<Tok<'_>>, Vec<Span>), SmlError> {
     let mut toks: Vec<Tok<'_>> = Vec::new();
     let mut spans = Vec::new();
     let mut chars = PosChars::new(text);
@@ -299,47 +525,40 @@ pub fn tokenize_spans(text: &str) -> Result<(Vec<Tok<'_>>, Vec<Span>), SmlError>
                     push_word(c, c_start, &mut word_start, &mut owned);
                 }
             }
-            '"' => {
-                flush!(c_start);
-                let content_start = chars.pos(); // 开引号之后
-                // 先扫到闭合引号：只判**结构**（跳过转义对），不解码。
-                // 解码统一走 `unescape_quoted` —— 与解析器的单遍快速路径共用同一份转义表，
-                // 两处各写一份迟早分叉（表现是「同一份输入两条路径解出不同字符串」）。
-                // 无转义时仍走零拷贝：直接借用原文切片。
-                let mut has_escape = false;
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('\\') => {
-                            has_escape = true;
-                            // 转义符后的那个字符不参与「是否为闭合引号」的判断
-                            let Some(escaped) = chars.next() else {
-                                // 转义符后**直接**遇文件结尾 ⇒ E-LEX-006
-                                // （与 C / C++ / JS / Lua 同码；T21 裁决 2026-11-06）
-                                return Err(SmlError::from_code_msg(E_LEX_006));
-                            };
-                            // 未知转义**当场**报错：不能等串闭合后再解码（那时才判未知转义）。
-                            // 否则「转义符后跟的是换行、串又没闭合」会先落进 E-LEX-001（未闭合），
-                            // 与其余四端的 E-LEX-004 分叉。
-                            if !is_known_escape_start(escaped) {
-                                return Err(unknown_escape_error(escaped));
-                            }
-                        }
-                        Some(_) => {}
-                        // B9：未闭合字符串（EOF 前没有闭合引号）必须报错
-                        None => return Err(SmlError::from_code_msg(E_LEX_001)),
-                    }
-                }
-                let content_end = chars.pos() - 1;
-                let content = &text[content_start..content_end];
-                let word = if has_escape {
-                    Cow::Owned(unescape_quoted(content)?)
-                } else {
-                    Cow::Borrowed(content)
+            '"' | '\'' => {
+                // 结构扫描只此一份（`scan_string_at`）—— 与 `compute_string_spans_with`
+                // 共用，杜绝「区间表认 `'`、词法器不认」这类同端打架。
+                // `'` 在特性未开时返回 None ⇒ 落到下面的普通字符分支。
+                let Some(scan) = scan_string_at(text, c_start, features) else {
+                    push_word(c, c_start, &mut word_start, &mut owned);
+                    continue;
                 };
+                flush!(c_start);
+                // ① 未知转义（E-LEX-004）先于「未闭合」判据，与既有分工一致。
+                scan.check_escapes(text)?;
+                // ② 未闭合：双引号族的「转义符后遇文件结尾」仍是 E-LEX-006（T21）。
+                if !scan.closed {
+                    let content = &text[scan.content_start..scan.content_end];
+                    if matches!(scan.kind, StrKind::Double | StrKind::TripleDouble)
+                        && trailing_backslash_odd(content)
+                    {
+                        return Err(SmlError::from_code_msg(E_LEX_006));
+                    }
+                    // 其余未闭合字符串统一 E-LEX-001（含 `'…` 与 `'''…`）
+                    return Err(SmlError::from_code_msg(E_LEX_001));
+                }
+                // ③ 解码（`'''…'''` 完全原样，`'…'` 只认 `\\` `\'`）
+                let word = scan.decode(text)?;
                 // 字符串区间含首尾引号（左闭右开）
-                spans.push(Span { start: c_start, end: chars.pos() });
-                toks.push(Tok::Str(word));
+                spans.push(Span { start: c_start, end: scan.end });
+                // 光标跳到字面量终点之后（`PosChars` 只前进；用字节偏移对齐）
+                chars.advance_to(scan.end);
+                // ④ 不插值的形态单列一个 token 变体：解析器必须显式表态
+                toks.push(if scan.kind.interpolates() {
+                    Tok::Str(word)
+                } else {
+                    Tok::PlainStr(word)
+                });
             }
             '{' => {
                 flush!(c_start);
@@ -396,12 +615,26 @@ pub fn tokenize_spans(text: &str) -> Result<(Vec<Tok<'_>>, Vec<Span>), SmlError>
     Ok((toks, spans))
 }
 
+/// 不带特性的切词：等价于「引号族**关闭**」⇒ 0.6 之前的旧行为 ｜ feature-less tokenize.
+///
+/// 词法层只有 [`Feature::LexQuotes`] 一位是有意义的，其余特性位不影响切词；
+/// 因此这里用 [`FeatureSet::baseline`]（不含 `lex.quotes`）当默认值，
+/// 老调用方（测试 / 基准 / 指令行小词法）**逐字不变**。
+pub fn tokenize_spans(text: &str) -> Result<(Vec<Tok<'_>>, Vec<Span>), SmlError> {
+    tokenize_spans_with(text, FeatureSet::baseline())
+}
+
 /// Tokenize **without** positions ｜ 切词（不带位置）。
 ///
 /// 行为与加入 spans 之前**逐字一致**：内部就是 [`tokenize_spans`] 丢掉区间。
 /// 需要错误定位的入口改用 [`tokenize_spans`]。
 pub fn tokenize(text: &str) -> Result<Vec<Tok<'_>>, SmlError> {
     tokenize_spans(text).map(|(t, _)| t)
+}
+
+/// 带特性的切词（不带位置）｜ feature-aware tokenize without positions.
+pub fn tokenize_with(text: &str, features: FeatureSet) -> Result<Vec<Tok<'_>>, SmlError> {
+    tokenize_spans_with(text, features).map(|(t, _)| t)
 }
 
 /// Look an env var up: the parse-local **override table** wins, the real process env is the fallback ｜ 查环境变量：优先查本次解析的**覆盖表**。
@@ -564,51 +797,78 @@ pub fn coerce_word(
 /// 用于让「按行剥离指令」在字符串内部时跳过，避免破坏多行字符串数据
 /// （如 `note: "line1\n@version v1\nline2"` 中的 @version 被误当指令）。
 pub fn compute_string_spans(text: &str) -> Vec<(usize, usize)> {
+    compute_string_spans_with(text, FeatureSet::baseline())
+}
+
+/// 带特性的字符串区间表 —— **与词法器共用 [`scan_string_at`] 的判据**。
+///
+/// 特性关闭时 `'` 不开启区间（它是裸词字符），`"` 走单引号形式（`"""` 被拆成
+/// `""` + `"…"`），与 [`tokenize_spans_with`] 逐字同判据；特性开启时
+/// 四种写法一并认。这是修复「同一端两趟判据打架」的**唯一**落点。
+pub fn compute_string_spans_with(text: &str, features: FeatureSet) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'"' || c == b'\'' {
-            let quote = c;
-            // 三引号（多行）？
-            let triple = i + 2 < bytes.len() && bytes[i + 1] == quote && bytes[i + 2] == quote;
-            let end = if triple {
-                // 找到下一个 """" / ''' 作为结束
-                let mut j = i + 3;
-                let mut found = None;
-                while j + 2 < bytes.len() {
-                    if bytes[j] == quote && bytes[j + 1] == quote && bytes[j + 2] == quote {
-                        found = Some(j + 3);
-                        break;
-                    }
-                    j += 1;
-                }
-                found.unwrap_or(bytes.len())
-            } else {
-                // 单行：遇到未转义的同类引号结束
-                let mut j = i + 1;
-                let mut found = None;
-                while j < bytes.len() {
-                    if bytes[j] == b'\\' {
-                        j += 2;
-                        continue;
-                    }
-                    if bytes[j] == quote {
-                        found = Some(j + 1);
-                        break;
-                    }
-                    j += 1;
-                }
-                found.unwrap_or(bytes.len())
-            };
-            spans.push((i, end));
-            i = end;
-        } else {
-            i += 1;
+        // **注释必须先于引号处理**（与词法器同序）：注释里的引号不是字面量。
+        //
+        // 这一条不是洁癖：英文散文里的撇号（`# it's fine`）在 `lex.quotes`
+        // 开启后会两两配对、把**后面整份文档**吞进一个「字符串」区间 ——
+        // 落单时更会一路延到 EOF，把其后的 `@feature` 行判成"字符串内"而不剥离。
+        // 词法器本来就不把注释当字符串，区间表必须同判据。
+        let b = bytes[i];
+        match b {
+            b'#' => {
+                i = skip_to_eol(bytes, i);
+                continue;
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i = skip_to_eol(bytes, i);
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i = skip_to_eol(bytes, i);
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = skip_block_comment(bytes, i + 2, b'*', b'/');
+                continue;
+            }
+            b'_' if bytes.get(i + 1) == Some(&b'*') => {
+                i = skip_block_comment(bytes, i + 2, b'*', b'_');
+                continue;
+            }
+            _ => {}
+        }
+        match scan_string_at(text, i, features) {
+            // `end` 恒 > `i`（开引号至少 1 字节），故游标一定前进
+            Some(scan) => {
+                spans.push((i, scan.end));
+                i = scan.end;
+            }
+            None => i += 1,
         }
     }
     spans
+}
+
+/// 跳到行尾（`\n` 之前）—— 与词法器的单行注释同判据。
+fn skip_to_eol(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+/// 从 `i` 起找 `c1 c2` 收尾；未闭合（EOF）则到文末 —— 与词法器一致（不嵌套）。
+fn skip_block_comment(bytes: &[u8], mut i: usize, c1: u8, c2: u8) -> usize {
+    while i + 1 < bytes.len() {
+        if bytes[i] == c1 && bytes[i + 1] == c2 {
+            return i + 2;
+        }
+        i += 1;
+    }
+    bytes.len()
 }
 
 /// Whether byte offset `start` falls inside any string span (a line inside a string is not a directive) ｜ 判断 `line` 起始字节 `start` 是否落在任一字符串区间内。
@@ -637,8 +897,13 @@ pub fn line_starts_in_string(_text: &str, start: usize, spans: &[(usize, usize)]
 /// 与词法器保持一致：块注释**不嵌套**（`/*` 到最近一个 `*/`），且
 /// 行注释（`#` / `//` / `--` 到行尾）与字符串内部的 `/*` 都**不**开启块注释。
 pub fn compute_block_comment_spans(text: &str) -> Vec<(usize, usize)> {
+    compute_block_comment_spans_with(text, FeatureSet::baseline())
+}
+
+/// 带特性的块注释区间表（字符串区间随之用同一套判据，见 [`compute_string_spans_with`]）。
+pub fn compute_block_comment_spans_with(text: &str, features: FeatureSet) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
-    let strings = compute_string_spans(text);
+    let strings = compute_string_spans_with(text, features);
     // 原写法 `strings.iter().any(...)` 是**二次复杂度**：它对文本的**每一个字节**
     // 扫一遍全部字符串区间 ⇒ O(字节数 × 区间数)。实测 32k 行文档耗时 6.1s，
     // 规模 ×4 时耗时 ×16（量级特征明确，见 `tests/perf_smoke.rs`）。
