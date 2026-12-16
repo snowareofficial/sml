@@ -575,10 +575,6 @@ pub fn glob_matches(pattern: &str, text: &str) -> bool {
         }
     }
     // 末段若非 `*` 结尾，必须后缀匹配
-    if !pattern.ends_with('*')
-        && pos != text.len() {
-            return false;
-        }
-    true
+    pattern.ends_with('*') || pos == text.len()
 }
 

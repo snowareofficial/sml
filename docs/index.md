@@ -1,7 +1,7 @@
 # docs 索引
 
 > **本文件由 `cargo run -p smldocs -- --index` 生成，勿手改。**
-> 数据源 `docs/meta.sml`（64 份文档，摘要 `48e18e784cba416d`）。摘要变了就必须重跑生成；
+> 数据源 `docs/meta.sml`（64 份文档，摘要 `cda4383b92ed2fe1`）。摘要变了就必须重跑生成；
 > 本文件不记生成日期 / HEAD，避免跨天或提交后假漂移。体检结论见 [`report.md`](report.md)。
 
 ## 一眼看结论

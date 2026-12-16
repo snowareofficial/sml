@@ -1,6 +1,6 @@
 # 文档状态扫描（生成物，勿手改）
 
-> 生成：`python tools/scan_status.py --write` · 2026-11-17 02:48
+> 生成：`python tools/scan_status.py --write` · 2026-12-16 16:35
 > 手工编辑会在下次扫描时被覆盖；结论写进 `unfinished.md`。
 
 ## 汇总
@@ -18,7 +18,7 @@
 | 缺 `c` | 89 |
 | 缺 `lua` | 91 |
 | 缺 `js` | 85 |
-| conformance | AGREE 83 / DIVERGE 0（用例 83 个） |
+| conformance | AGREE 89 / DIVERGE 0（用例 89 个） |
 | CI 跑 fuzz / bench | False / False |
 | `docs/**` 未完成标记 ⬜ | 34 |
 

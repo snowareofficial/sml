@@ -84,8 +84,10 @@ fn user_segments_empty_when_none() {
 
 #[test]
 fn user_ube_is_registered_but_pruned_and_load_refuses() {
-    let mut opts = amberice::DumpOptions::default();
-    opts.caps_required = vec!["user.ube".into()];
+    let mut opts = amberice::DumpOptions {
+        caps_required: vec!["user.ube".into()],
+        ..amberice::DumpOptions::default()
+    };
     let expected = UserSegment {
         seg_id: SEG_USER,
         submagic: *b"UBE\0",
