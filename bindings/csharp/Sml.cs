@@ -580,6 +580,9 @@ namespace Sml
         /// <summary>弱声明族（opt-in，不在基线里）：Flags 是特性上限，要校验弱绑定得显式带上。</summary>
         public const uint F_WEAK = 1u << 19;
 
+        /// <summary>引号族（lex.quotes，单引号 / 三引号字符串）：opt-in，不在基线、不在任何版本集里。</summary>
+        public const uint F_QUOTES = 1u << 20;
+
         /// <summary>
         /// 解析文本，带完整选项（特性上限 / $env 注入 / 内置契约表）；值树与 Loads 逐字节相同。
         /// </summary>

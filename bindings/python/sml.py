@@ -36,7 +36,7 @@ __all__ = [
     "SML_F_BAREWORD_STR", "SML_F_INCLUDE", "SML_F_ENV", "SML_F_CONTRACT",
     "SML_F_FRAGMENT", "SML_F_TOP_ARRAY", "SML_F_NAMESPACE", "SML_F_IMPLICIT_NS",
     "SML_F_MULTI_INCLUDE", "SML_F_GLOB_INCLUDE", "SML_F_REGEX_INCLUDE",
-    "SML_F_EXT_REWRITE", "SML_F_WEAK", "SML_F_BASIC",
+    "SML_F_EXT_REWRITE", "SML_F_WEAK", "SML_F_QUOTES", "SML_F_BASIC",
 ]
 
 # ---- 特性位常量（与 c/sml_rs.h 逐位一致） ----
@@ -63,6 +63,8 @@ SML_F_IDENT = 1 << 18
 # 弱声明族（`@weakbind` / `@weakdata` / `@weakdoc`）：opt-in，**不在**基线里。
 # 要校验弱绑定，`flags` 得显式带上这一位（flags 是特性上限，不是「额外启用」）。
 SML_F_WEAK = 1 << 19
+# 引号族（`lex.quotes`，单引号 / 三引号字符串）：opt-in，不在基线、不在任何版本集里。
+SML_F_QUOTES = 1 << 20
 SML_F_BASIC = SML_F_BAREWORD_STR | SML_F_INCLUDE | SML_F_FRAGMENT
 
 # ---- 值类型（sml_type） ----

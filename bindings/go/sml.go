@@ -61,6 +61,8 @@ SMLF_IDENT         = 1 << 18
 	// SMLF_WEAK 弱声明族（@weakbind / @weakdata / @weakdoc）：opt-in、不在基线里。
 	// LoadsFull 的 Flags 是**特性上限**，要校验弱绑定得显式带上这一位。
 	SMLF_WEAK  = 1 << 19
+	// SMLF_QUOTES 引号族（lex.quotes，单引号 / 三引号字符串）：opt-in，不在基线、不在任何版本集里。
+	SMLF_QUOTES = 1 << 20
 	SMLF_BASIC = SMLF_BAREWORD_STR | SMLF_INCLUDE | SMLF_FRAGMENT
 )
 

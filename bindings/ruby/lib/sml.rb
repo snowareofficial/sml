@@ -297,6 +297,8 @@ module Sml
 
   # 弱声明族（opt-in，不在基线里）：flags 是**特性上限**，要校验弱绑定得显式带上。
   SML_F_WEAK = 1 << 19
+  # 引号族（`lex.quotes`，单引号 / 三引号字符串）：opt-in，不在基线、不在任何版本集里。
+  SML_F_QUOTES = 1 << 20
 
   # 取一个已绑定的 C 函数（内部用；嵌套类 Builtin 需要拿模块里的函数句柄）。
   def self.fn(name)

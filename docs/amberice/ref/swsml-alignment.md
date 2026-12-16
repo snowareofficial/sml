@@ -13,7 +13,7 @@
 |---|---|---|---|
 | 文档 edition | `rust/sml-feature/src/lib.rs` 的 `EDITIONS`（最后一个 `Supported` 的 major）+ `Edition::CURRENT` | `rust/amberice/src/container.rs::EDITION`、`lua/lib/ambr_pack.lua::EDITION`、`tests/vectors/amberice-container.v1.json` 每条 `ambr_hex` 头第 5–6 字节（**little-endian u16**） | 四处同为 `4` / `0x0004`；当前 `5.0` 是 `Dev`，**不许**提前写 5 |
 | 包版本 | `rust/Cargo.toml` 的 `[workspace.package] version`（`0.6.9-dev.0`） | `rust/amberice/Cargo.toml` 用 `version.workspace = true`；`main.rs` 用 `env!("CARGO_PKG_VERSION")` | 无需守护：没有手抄副本。`sml_rs.h` / 绑定头注释里的旧版本串已删除 |
-| 特性位表 | `sml-feature::FEATURES`（20 位）+ `c/sml_rs.h` 的 `SML_F_*` | 五门绑定的 `SML_F_*` / `SMLF_*`（此前只镜像 0..11 + 19，缺 12..18） | C 头与五门绑定各有一套完整 `0..19`；本批已补齐 12..18 |
+| 特性位表 | `sml-feature::FEATURES`（21 位）+ `c/sml_rs.h` 的 `SML_F_*` | 五门绑定的 `SML_F_*` / `SMLF_*` | 位数与 `FEATURES` 逐位一致（当前 `0..20`）；C 头与五门绑定各一套完整位常量 |
 | 错误码条目数 | `errors/codes.sml` 的 `impls:` 条目（167） | **amberice 刻意不复制码表**（见 §2） | 三份生成物 `COUNT` 与码表一致（顺带守护 swsml 自身漂移） |
 | 容器向量 | `rust/amberice/src/vectors.rs` 生成 | `tests/vectors/amberice-canonical.v1.json`（21 例）、`amberice-container.v1.json`（22 例） | `cargo run -p amberice --features preserve_order -- vectors --check`（当前 rc=0）；向量是**冻结生成物**，勿手改 |
 | `@version` 字面量 | `version.md` §1：`vN` / `N` / `N.0` / `N0` / 代号 | 向量里的 `source` 全是简单值，**不解析 `@version`** | 不适用；不要把 swsml 的版本解析器搬进 amberice |
@@ -23,7 +23,7 @@
 | 面 | 差异 | 理由 |
 |---|---|---|
 | C-ABI 符号 | amberice 是 `ambr_caps` / `ambr_text` / `ambr_pack_text` / `ambr_free_str` / `ambr_free_bytes` / `ambr_alloc` / `ambr_dealloc`（7 个，`rust/amberice/include/amberice.h`）；swsml 是 `sml_*` | 两套独立 ABI；amberice-ffi 是单独 crate，D3 规定 `amberice` 只依赖值模型 |
-| 能力位 | `AMBR_CAP_READ = 1<<0` / `AMBR_CAP_WRITE = 1<<1`（`rust/amberice-ffi/src/lib.rs`），C / JS / Lua 写入端有镜像 | 这是 **amberice-ffi 自己的能力位**，与 swsml 的 20 位 `FEATURES` 无关、数值碰巧相近而已。守护只验「各端互相一致」，不与 `SML_F_*` 比 |
+| 能力位 | `AMBR_CAP_READ = 1<<0` / `AMBR_CAP_WRITE = 1<<1`（`rust/amberice-ffi/src/lib.rs`），C / JS / Lua 写入端有镜像 | 这是 **amberice-ffi 自己的能力位**，与 swsml 的 21 位 `FEATURES` 无关、数值碰巧相近而已。守护只验「各端互相一致」，不与 `SML_F_*` 比 |
 | 错误码域 | **已落地（2026-11-13）**：`errors/codes.sml` 新增独立 `AMBR` 域 8 条（`E-AMBR-001`…`008`），`errors/msg.en.json` 有英文 title/msg，`errors/gen_js_errors.py::DOMAIN_EN` 有英文域名 | amberice **自成一体**：不复用语言层 `E-PARSE-*` / `E-LEX-*`。Rust 侧 `amberice::AmbrError`（`code()` / `kind()` / `render()`），C-ABI 与 wrapper 的错误串统一 `AMBR: [E-AMBR-xxx] <detail>`，宿主按码分支。详见 `docs/amberice/ref/ports.md` |
 | 文件入口 | swsml 五门绑定有 `load_file_full`；amberice 绑定只吃字节 | 容器格式没有「文档文件 + include」概念 |
 

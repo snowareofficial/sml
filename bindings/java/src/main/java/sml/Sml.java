@@ -455,6 +455,9 @@ public final class Sml {
     /** 弱声明族（opt-in，不在基线里）：flags 是**特性上限**，要校验弱绑定得显式带上。 */
     public static final int SML_F_WEAK = 1 << 19;
 
+    /** 引号族（`lex.quotes`，单引号 / 三引号字符串）：opt-in，不在基线、不在任何版本集里。 */
+    public static final int SML_F_QUOTES = 1 << 20;
+
     /** 内置契约表（`@weakbind` 软校验用）；空表 ⇒ 软校验整段跳过。 */
     public static final class Builtin implements AutoCloseable {
         private MemorySegment p;

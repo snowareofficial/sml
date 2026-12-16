@@ -11,7 +11,7 @@
 判据（详见 `docs/amberice/ref/swsml-alignment.md`）：
   1. EDITIONS 最后一个 `Supported` 的 major ⇔ `Edition::CURRENT`
      ⇔ `amberice::container::EDITION` ⇔ Lua `EDITION` ⇔ 容器向量头 `04 00`；
-  2. `c/sml_rs.h` 的 `SML_F_*` 20 位（0..19）齐全，且五门绑定各有一套 0..19 的位常量；
+  2. `c/sml_rs.h` 的 `SML_F_*` 位数（0..N-1）与 `sml-feature::FEATURES` 一致，且五门绑定各有一套同位常量；
   3. `amberice-ffi` 的 `AMBR_CAP_READ/WRITE` 与各端副本一致（能力位是 amberice 自己的，
      **不是** swsml 的 FEATURES；刻意分开，见对照表）；
   4. 错误码条目数在 `errors/codes.sml` 与三份生成物里一致。
@@ -89,11 +89,19 @@ check("容器向量头部 edition 对齐", bool(cases) and not bad_hex,
       f"{len(cases)} 例；不符={bad_hex[:4]}")
 
 # ---------------------------------------------------------------------------
-# 2. 特性位表：C-ABI 20 位 + 五门绑定各 20 位
+# 2. 特性位表：位数以 sml-feature::FEATURES 为准，C-ABI + 五门绑定各一套
 # ---------------------------------------------------------------------------
+feat_src = read("rust/sml-feature/src/lib.rs")
+feat_block = re.search(r"pub static FEATURES:.*?=\s*&\[(.*?)\n\];", feat_src, re.S)
+feat_names = re.findall(r'\(\s*"([^"]+)"\s*,\s*Feature::', feat_block.group(1)) if feat_block else []
+expected_bits = list(range(len(feat_names)))
+check("sml-feature::FEATURES 可解析", bool(expected_bits),
+      f"features={len(feat_names)} bits=0..{len(feat_names) - 1}" if expected_bits else "")
+max_bit = len(feat_names) - 1
+
 c_hdr = read("c/sml_rs.h")
 c_bits = [int(n) for n in re.findall(r"#define\s+SML_F_\w+\s+\(1u\s*<<\s*(\d+)\)", c_hdr)]
-check("c/sml_rs.h 特性位恰好 0..19", sorted(c_bits) == list(range(20)),
+check(f"c/sml_rs.h 特性位恰好 0..{max_bit}", sorted(c_bits) == expected_bits,
       f"count={len(c_bits)} bits={sorted(c_bits)}")
 
 BINDINGS = [
@@ -107,7 +115,7 @@ BINDINGS = [
 ]
 for name, path, pattern in BINDINGS:
     bits = [int(n) for n in re.findall(pattern, read(path), re.MULTILINE)]
-    check(f"{name} 绑定特性位 0..19 齐全", sorted(bits) == list(range(20)),
+    check(f"{name} 绑定特性位 0..{max_bit} 齐全", sorted(bits) == expected_bits,
           f"count={len(bits)} bits={sorted(bits)}")
 
 # ---------------------------------------------------------------------------
