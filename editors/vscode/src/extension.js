@@ -418,7 +418,7 @@ const PATTERN_CLASSES = [
 ]);
 
 // 特性名（供 @feature enable/disable 补全）：顺序 = rust/sml-feature/src/lib.rs::FEATURES
-// 的位序，只追加不重排。新特性带域（type.featag / lex.ident / type.weak），老名保持平铺。
+// 的位序，只追加不重排。新特性带域（type.featag / lex.ident / type.weak / lex.quotes），老名保持平铺。
 const FEATURE_NAMES = [
   { n: "bareword-string", d: L("裸词字符串（1.0 开，2.0 起关）") },
   { n: "include", d: L("文件包含 include（默认开启）") },
@@ -440,6 +440,7 @@ const FEATURE_NAMES = [
   { n: "type.featag", d: L("块头 featag 标签 !name / name[值]（Rust 单端，opt-in）") },
   { n: "lex.ident", d: L("标识符白名单与每契约单一语种（Rust 单端，opt-in）") },
   { n: "type.weak", d: L("弱声明族 @weakbind / @weakdata / @weakdoc（Rust 单端，opt-in）") },
+  { n: "lex.quotes", d: L("单引号 / 三引号字符串族（opt-in，不进版本集；五端已实现）") },
 ].map((f) => ({
   label: f.n,
   kind: CK("Property", 0),

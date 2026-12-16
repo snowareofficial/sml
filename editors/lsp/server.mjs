@@ -17,7 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseSafe } from "../vscode/src/sml-parse.mjs";
+import { parseSafe, parseAll, offsetToPosition } from "../vscode/src/sml-parse.mjs";
 import {
   collectContractNames, collectFragmentNames, collectKeys, collectTypeNames,
   collectFeatagNames, collectWeakDocs, missingProfileRefs, parseProfileFields,
@@ -75,7 +75,7 @@ const KW = {
 };
 
 // ——— 最新标准清单 ｜ current standard registry ———
-// FEATURE_NAMES ← rust/sml-feature/src/lib.rs::FEATURES（20 位，只追加不重排）
+// FEATURE_NAMES ← rust/sml-feature/src/lib.rs::FEATURES（21 位，只追加不重排）
 // EDITIONS      ← 同文件 EDITIONS（10/20/30/40 已发布；50 "camelia" dev 开发中）
 // 这里只给提示，不代表本端解析器支持：weak* / featag / 50 是 Rust 单端，
 // C / C++ / JS / Lua 按 S9 策略不实现。
@@ -83,7 +83,7 @@ const FEATURE_NAMES = [
   "bareword-string", "include", "env", "contract", "fragment", "top-level-array",
   "namespace", "implicit-ns", "multi-include", "glob-include", "regex-include",
   "ext-rewrite", "when", "for", "typed-block", "case-insensitive", "block-name",
-  "type.featag", "lex.ident", "type.weak",
+  "type.featag", "lex.ident", "type.weak", "lex.quotes",
 ];
 const EDITIONS = [
   { lit: "v1", desc: "1.0（连写 10）：允许裸词字符串；已发布、永久兼容" },
@@ -186,22 +186,24 @@ function log(...a) { /* 调试时打开：process.stderr.write(a.join(' ')+'\n')
 
 // ——— 诊断 ———
 function publishDiagnostics(uri, text) {
-  const r = parseSafe(text);
+  const r = parseAll(text);
   const diags = [];
   if (!r.ok) {
-    const pos = r.position || { line: 0, col: 0 };
-    const lineText = (text.split("\n")[pos.line] ?? "");
-    diags.push({
-      range: {
-        start: { line: pos.line, character: pos.col },
-        end: { line: pos.line, character: Math.max(pos.col + 1, lineText.length) },
-      },
-      severity: RUST_ONLY.test(text) ? DiagnosticSeverity.Information : DiagnosticSeverity.Error,
-      source: "sml",
-      message: RUST_ONLY.test(text)
-        ? `本文件声明以 Rust 为准，当前实现拒绝属预期：${r.error}`
-        : r.error,
-    });
+    for (const err of r.errors) {
+      const pos = err.pos != null ? offsetToPosition(text, err.pos) : { line: 0, col: 0 };
+      const lineText = (text.split("\n")[pos.line] ?? "");
+      diags.push({
+        range: {
+          start: { line: pos.line, character: pos.col },
+          end: { line: pos.line, character: Math.max(pos.col + 1, lineText.length) },
+        },
+        severity: RUST_ONLY.test(text) ? DiagnosticSeverity.Information : DiagnosticSeverity.Error,
+        source: "sml",
+        message: RUST_ONLY.test(text)
+          ? `本文件声明以 Rust 为准，当前实现拒绝属预期：${err.message}`
+          : err.message,
+      });
+    }
   }
   // `@weakdoc X` 找不到 ⇒ **Information**（`W-CLI-001`）：只提示，不阻断编辑
   // （与 `smltools` 同码同文案；发现只在编辑器 / 工具侧做，解析器不读文件系统）

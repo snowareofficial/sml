@@ -14,9 +14,9 @@
 // `js/sml.mjs` 复制而来），**不是** `../../../js/sml.mjs`：
 // VSIX 只包含扩展目录内的文件，跨目录 import 的模块不会被打进包，
 // 装到别的机器上会找不到模块。打包前请运行 sync-parser.py。
-import { parseSafe, parse, stringify, offsetToPosition, expandIncludePaths } from "./vendor/sml.mjs";
+import { parseSafe, parseAll, parse, stringify, offsetToPosition, expandIncludePaths } from "./vendor/sml.mjs";
 
-export { parseSafe, parse, stringify, offsetToPosition, expandIncludePaths };
+export { parseSafe, parseAll, parse, stringify, offsetToPosition, expandIncludePaths };
 
 /// 从**一行**里取出 `include` / `import` 的目标路径，以及它在**行内的列区间**（0 起）。
 ///
@@ -229,21 +229,19 @@ function fallbackErrorPosition(text, error) {
 }
 
 export function diagnose(text, opts) {
-  const r = parseSafe(text, opts);
+  const r = parseAll(text, opts);
   if (r.ok) return [];
-  const pos = r.position
-    ?? (r.pos != null ? offsetToPosition(text, r.pos) : fallbackErrorPosition(text, r.error));
-  // 解析一旦失败即中止，因此同时只有一条错误；把错误范围标到该行行尾
-  const lineText = (text.split("\n")[pos.line] ?? "");
-  return [
-    {
+  return r.errors.map((err) => {
+    const pos = err.pos != null ? offsetToPosition(text, err.pos) : fallbackErrorPosition(text, err.message);
+    const lineText = (text.split("\n")[pos.line] ?? "");
+    return {
       line: pos.line,
       col: pos.col,
       endCol: lineText.length,
-      message: r.error,
+      message: err.message,
       severity: "error",
-    },
-  ];
+    };
+  });
 }
 
 // SML 标识符可含中文（如契约名 `受理人`），故收集函数一律用 Unicode 感知正则：

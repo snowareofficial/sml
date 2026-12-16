@@ -13,7 +13,7 @@
 // W16 已把 LEX / PARSE 那一批（未闭合字符串与块注释、未知转义、\u 非法、
 // 多余的结束符号、闭合符错配、未闭合数组、顶层标量）改成显式报码，见下面的用例。
 
-import { parse, parseSafe } from "./sml.mjs";
+import { parse, parseSafe, parseAll } from "./sml.mjs";
 
 const CASES = [
   // [源码, 期望码或 null（null = 应当解析成功）, 可选 parse 选项]
@@ -26,6 +26,8 @@ const CASES = [
   ["/* @feature enable nosuch */\nk: 1\n", null],
   ["@feature enable for  # 行尾注释不是特性名\nk: 1\n", null],
   ["server { @is Nope }\n", "E-CONTRACT-001"],
+  // I-9：近名契约提示（码不变，只追加中文建议）
+  ["@contract Server { port: int }\nserver { @is Servr }\n", "E-CONTRACT-001"],
   ["@contract S { port: int }\nserver { @is S }\n", "E-CONTRACT-003"],
   ["@contract S { port: int }\nserver {\n  @is S\n  port: oops\n}\n", "E-CONTRACT-002"],
   ["@contract S { port: int }\nserver {\n  @is S\n  port: 1\n  extra: 2\n}\n", "E-CONTRACT-004"],
@@ -191,6 +193,51 @@ if (r.ok || r.code !== "E-CONTRACT-001") {
   console.log(`FAIL  parseSafe 未把码交出来（code=${r.code}）`);
 } else {
   console.log("ok    parseSafe 交出了 code");
+}
+
+// I-9：`@is` 的近名契约必须给出建议；没有候选时文案不得变化。
+{
+  let hintMsg = "", plainMsg = "";
+  try {
+    parse("@contract Server { port: int }\nserver { @is Servr }\n");
+  } catch (e) { hintMsg = e.message || ""; }
+  try {
+    parse("server { @is Zzzzzz }\n");
+  } catch (e) { plainMsg = e.message || ""; }
+  if (hintMsg.includes("你是不是想写 `Server`？")) {
+    console.log("ok    I-9 近名契约提示");
+  } else {
+    bad++;
+    console.log(`FAIL  I-9 近名契约提示缺失：${hintMsg}`);
+  }
+  if (!plainMsg.includes("你是不是想写")) {
+    console.log("ok    I-9 无候选时文案不变");
+  } else {
+    bad++;
+    console.log(`FAIL  I-9 无候选却给了建议：${plainMsg}`);
+  }
+}
+
+// —— W7：一次返回多条错误；旧 parse/parseSafe 仍是首错 ——
+{
+  const src = 'a: "a\\qb"\nb: [ }\n}\nc: 42\n';
+  const all = parseAll(src);
+  let first = null;
+  try { parse(src); } catch (e) { first = e.code; }
+  if (!all.ok && all.errors.length >= 2 && all.errors[0].code === "E-LEX-004"
+      && first === "E-LEX-004") {
+    console.log(`ok    parseAll 收集 ${all.errors.length} 条，parse 仍首错`);
+  } else {
+    bad++;
+    console.log(`FAIL  parseAll 多错误：got=${JSON.stringify(all)} first=${first}`);
+  }
+  const good = parseAll("x: 1\ny: [1, 2]\n");
+  if (good.ok && good.value.y[1] === 2 && good.errors.length === 0) {
+    console.log("ok    parseAll 正常文档带 value");
+  } else {
+    bad++;
+    console.log(`FAIL  parseAll 正常文档：${JSON.stringify(good)}`);
+  }
 }
 
 // —— 文件级规范化：开头的 UTF-8 BOM（U+FEFF）必须被忽略 ——

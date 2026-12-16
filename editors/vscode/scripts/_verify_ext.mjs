@@ -374,7 +374,7 @@ try {
   const rustFeatures = [...featureBlock.matchAll(/^\s*\("([^"]+)",\s*Feature::/gm)].map((x) => x[1]);
   const jsFeatureBlock = /const FEATURE_NAMES = \[[\s\S]*?\]\.map/.exec(extJs)?.[0] || "";
   const jsFeatures = [...jsFeatureBlock.matchAll(/\{\s*n:\s*"([^"]+)"/g)].map((x) => x[1]);
-  check(rustFeatures.length === 20, "Rust FEATURES 表读出 20 项", `读出 ${rustFeatures.length}`);
+  check(rustFeatures.length === 21, "Rust FEATURES 表读出 21 项", `读出 ${rustFeatures.length}`);
   check(
     JSON.stringify(rustFeatures) === JSON.stringify(jsFeatures),
     "补全特性名与 Rust FEATURES 逐项同序一致（C-ABI 位序）",

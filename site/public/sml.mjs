@@ -60,7 +60,126 @@
 // 词法
 // ---------------------------------------------------------------------------
 
-function tokenize(text) {
+// 与 Rust `sml_lex::scan_string_at` 同判据的**唯一**结构扫描（词法与区间表共用）。
+// ≥3 个同类引号 ⇒ 三段串；恰好 2 个 ⇒ 空串；三段串以最先出现的三个同类引号收尾；
+// `'` 族只在 quotes 开启时才是字面量（关闭 ⇒ 返回 null，按裸词字符处理）。
+function scanStringAt(text, start, quotes) {
+  const q = text[start];
+  if (q !== '"' && q !== "'") return null;
+  if (q === "'" && !quotes) return null;
+  const n = text.length;
+  const triple = start + 2 < n && text[start + 1] === q && text[start + 2] === q;
+  const kind = q === '"'
+    ? (triple ? "tripleDouble" : "double")
+    : (triple ? "tripleSingle" : "single");
+  const contentStart = start + (triple ? 3 : 1);
+  const hasEscapes = kind !== "tripleSingle";
+  let i = contentStart;
+  while (i < n) {
+    const closes = triple
+      ? text[i] === q && i + 2 < n && text[i + 1] === q && text[i + 2] === q
+      : text[i] === q;
+    if (closes) {
+      return { kind, contentStart, contentEnd: i, end: i + (triple ? 3 : 1), closed: true, hasEscapes };
+    }
+    if (hasEscapes && text[i] === "\\") { i += 2; continue; }
+    i++;
+  }
+  return { kind, contentStart, contentEnd: n, end: n, closed: false, hasEscapes };
+}
+
+// `'…'` 的解码：只认 `\\` 与 `\'`，其余反斜杠连字符原样保留（不插值）。
+function unescapeSingle(s) {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== "\\") { out += s[i]; continue; }
+    const nx = s[i + 1];
+    if (i + 1 < s.length && (nx === "\\" || nx === "'")) { out += nx; i++; }
+    else out += "\\";
+  }
+  return out;
+}
+
+// `"…"` / `"""…"""` 的解码：双引号转义集，Unicode 与未知转义都按既有码报错。
+function decodeDoubleContent(s, pos) {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const cc = s[i];
+    if (cc !== "\\") { out += cc; continue; }
+    if (i + 1 >= s.length) throwCode("E-LEX-006", "sml: 字符串中的转义符后遇到文件结束", pos);
+    i++;
+    const e = s[i];
+    if (e === "u") {
+      if (s[i + 1] === "{") {
+        let j = i + 2, hex = "";
+        while (j < s.length && s[j] !== "}") { hex += s[j]; j++; }
+        if (j >= s.length || !/^[0-9a-fA-F]+$/.test(hex)) {
+          throwCode("E-LEX-005", "sml: Unicode 转义非法（\\u{...} 缺失或非十六进制）", pos);
+        }
+        const cp = parseInt(hex, 16);
+        if (!Number.isFinite(cp) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          throwCode("E-LEX-005", "sml: Unicode 转义非法（码点越界或落在代理区）", pos);
+        }
+        out += String.fromCodePoint(cp);
+        i = j;
+      } else {
+        const hex = s.slice(i + 1, i + 5);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+          throwCode("E-LEX-005", "sml: Unicode 转义非法（\\u 后须 4 位十六进制）", pos);
+        }
+        const cp = parseInt(hex, 16);
+        if (cp >= 0xd800 && cp <= 0xdfff) {
+          throwCode("E-LEX-005", "sml: Unicode 转义非法（代理区码点）", pos);
+        }
+        out += String.fromCodePoint(cp);
+        i += 4;
+      }
+    } else {
+      const m = { n: "\n", t: "\t", r: "\r", "0": "\0", '"': '"', "\\": "\\" }[e];
+      if (m === undefined) throwCode("E-LEX-004", "sml: 字符串含未知转义符 \\" + e, pos);
+      out += m;
+    }
+  }
+  return out;
+}
+
+// 字符串区间表：与 tokenize 共用 scanStringAt + 注释判据，供 @feature 剥离使用。
+function computeStringSpans(text, quotes) {
+  const spans = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c === "#" || (c === "-" && text[i + 1] === "-") || (c === "/" && text[i + 1] === "/")) {
+      while (i < n && text[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i = Math.min(n, i + 2);
+      continue;
+    }
+    if (c === "_" && text[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(text[i] === "*" && text[i + 1] === "_")) i++;
+      i = Math.min(n, i + 2);
+      continue;
+    }
+    if (c === '"' || (c === "'" && quotes)) {
+      const sc = scanStringAt(text, i, quotes);
+      if (sc) {
+        spans.push([i, sc.end]);
+        i = Math.max(sc.end, i + 1);
+        continue;
+      }
+    }
+    i++;
+  }
+  return spans;
+}
+
+function tokenize(text, quotes = false) {
   const toks = [];
   const n = text.length;
   let i = 0;
@@ -95,72 +214,30 @@ function tokenize(text) {
         i++;
       }
       if (!closed) throwCode("E-LEX-003", "sml: 未闭合的块注释 _* ... *_（遇到文件结尾）");
-    } else if (c === '"') {
+    } else if (c === '"' || (c === "'" && quotes)) {
       flush();
       const qStart = i;
-      let s = "";
-      i++;
-      let closed = false;
-      while (i < n) {
-        const cc = text[i];
-        if (cc === '"') { i++; closed = true; break; }
-        // 转义符后**直接**遇文件结尾 ⇒ E-LEX-006（与 Rust 词法层同码）。
-        // 语义上不是「少了结束引号」，而是「少了一个被转义的字符」。
-        // T21 裁决（2026-11-06）：五端统一到 006。
-        if (cc === "\\" && i + 1 >= n) {
-          throwCode("E-LEX-006", "sml: 字符串中的转义符后遇到文件结束");
+      const sc = scanStringAt(text, i, quotes);
+      if (!sc) {
+        if (buf === "") bufStart = i;
+        buf += c; i++;
+        continue;
+      }
+      const raw = text.slice(sc.contentStart, sc.contentEnd);
+      let s;
+      let plain = false;
+      if (sc.kind === "single") { s = unescapeSingle(raw); plain = true; }
+      else if (sc.kind === "tripleSingle") { s = raw; plain = true; }
+      else s = decodeDoubleContent(raw, qStart);
+      if (!sc.closed) {
+        // 双引号族的「转义符后遇 EOF」仍报 006；单引号族统一 001。
+        if (!plain && raw.length > 0 && raw[raw.length - 1] === "\\") {
+          throwCode("E-LEX-006", "sml: 字符串中的转义符后遇到文件结束", qStart);
         }
-        if (cc === "\\" && i + 1 < n) {
-          i++;
-          const e = text[i];
-          if (e === "u") {
-            // \u{1F680} 或 \u1F680（4 位十六进制码点）
-            if (text[i + 1] === "{") {
-              let j = i + 2, hex = "";
-              while (j < n && text[j] !== "}") { hex += text[j]; j++; }
-              // W16：码点非法必须报码 —— 原先直接 `String.fromCodePoint(parseInt(...))`，
-              // 非法输入会抛**宿主 RangeError**（没有码，等于逃出错误码体系）。
-              if (j >= n || !/^[0-9a-fA-F]+$/.test(hex)) {
-                throwCode("E-LEX-005", "sml: Unicode 转义非法（\\u{...} 缺失或非十六进制）");
-              }
-              i = j + 1;
-              const cp = parseInt(hex, 16);
-              if (!Number.isFinite(cp) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-                throwCode("E-LEX-005", "sml: Unicode 转义非法（码点越界或落在代理区）");
-              }
-              s += String.fromCodePoint(cp);
-            } else {
-              const hex = text.slice(i + 1, i + 5);
-              if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-                throwCode("E-LEX-005", "sml: Unicode 转义非法（\\u 后须 4 位十六进制）");
-              }
-              // `\uXXXX` 共 6 个字符（`\` `u` + 4 位 hex）。上面 `i` 已指向 `u`，
-              // 处理完 4 位 hex 后应停在最后一个 hex 之后的位置，故跳过 5（配合外层 i++）。
-              i += 5;
-              const cp = parseInt(hex, 16);
-              if (cp >= 0xd800 && cp <= 0xdfff) {
-                throwCode("E-LEX-005", "sml: Unicode 转义非法（代理区码点）");
-              }
-              s += String.fromCodePoint(cp);
-            }
-          } else {
-            // W16：接受集收窄到 Rust 的严格集（`\n \t \r \0 \" \\ \uXXXX`）。
-            // 原先未知转义**原样保留**（`\q` 静默变成 `q`）—— 属静默改数据。
-            const m = { n: "\n", t: "\t", r: "\r", "0": "\0", '"': '"', "\\": "\\" }[e];
-            if (m === undefined) {
-              throwCode("E-LEX-004", "sml: 字符串含未知转义符 \\" + e);
-            }
-            s += m;
-            i++;
-          }
-        } else { s += cc; i++; }
+        throwCode("E-LEX-001", "sml: 字符串未闭合（遇到文件结尾，缺少结束引号）", qStart);
       }
-      // W16：未闭合字符串必须报码。原先静默把文件剩余部分吃进字符串 ——
-      // 后面的键会凭空消失（数据被悄悄截断）。
-      if (!closed) {
-        throwCode("E-LEX-001", "sml: 字符串未闭合（遇到文件结尾，缺少结束引号）");
-      }
-      toks.push({ t: "str", v: s, pos: qStart });
+      toks.push({ t: "str", v: s, pos: qStart, plain });
+      i = sc.end;
     } else if ("{}[]:=,".includes(c)) {
       // ⚠️ `=` 也列入分隔符（对齐 C 词法层）：遗留契约修饰符 `=`(default) 才能被
       // parseFieldModifiers 的 `m.t === "="` 分支识别并报 E-PARSE-006；此前 `=` 被并入 word，
@@ -269,12 +346,21 @@ const LEADING_ZERO_INT = /^[+-]?0\d+$/;
  * @param {string} code 形如 "E-CONTRACT-013"
  * @param {string} msg  人读文案（各端可不同）
  */
+// `parseAll` 期间非 null：错误在此收集（W7）。普通 parse/parseSafe 路径恒为 null，行为不变。
+let activeErrors = null;
+
+function recordError(err) {
+  if (!activeErrors) return;
+  activeErrors.push(err);
+}
+
 function throwCode(code, msg, pos) {
   const e = new Error(msg);
   e.code = code;
   // `pos` 可选：带上它，`parseSafe` 才能把错误落到**正确的那一行**
   // （不带 pos 的诊断会落在第 1 行 —— 见 `collectFeatures` 的未知名报错）
   if (typeof pos === "number") e.pos = pos;
+  recordError({ code, message: msg, ...(typeof pos === "number" ? { pos } : {}) });
   throw e;
 }
 
@@ -380,7 +466,9 @@ function isScalarValue(tok) {
 // `@for` loop-variable bindings: set during expansion, cleared afterwards.
 let gLoopVars = null;
 
-function coerceStr(s, fragments, feats) {
+function coerceStr(s, fragments, feats, plain = false) {
+  // `'…'` / `'''…'''` 的内容已按各自规则解码完毕，**不得**再做插值。
+  if (plain) return s;
   // `${var}` 只读插值：未绑定则原样保留。
   // Read-only loop-variable interpolation; unknown names stay verbatim.
   if (gLoopVars) {
@@ -430,6 +518,39 @@ function typeName(sp) {
   if (sp.type === "pattern") return sp.refName;
   if (sp.type === "ext") return sp.refName;
   return sp.type;
+}
+
+// 与 Rust `suggest_contract_name` 同判据：编辑距离 ≤ 2（按字符）；并列取短、再取字典序最小。
+function suggestContractName(bad, contracts) {
+  const names = Object.keys(contracts).sort();
+  if (names.length === 0) return null;
+  const lev = (a, b) => {
+    const x = Array.from(a), y = Array.from(b);
+    let prev = Array.from({ length: y.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= x.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= y.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1,
+          prev[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[y.length];
+  };
+  let best = null;
+  for (const name of names) {
+    if (name === bad) continue;
+    const d = lev(bad, name);
+    if (best === null || d < best.d || (d === best.d && name.length < best.name.length)) {
+      best = { d, name };
+    }
+  }
+  return best && best.d <= 2 ? best.name : null;
+}
+
+function contractHint(bad, contracts) {
+  const name = suggestContractName(bad, contracts);
+  return name ? "；你是不是想写 `" + name + "`？" : "";
 }
 
 function valueMatchesType(v, sp) {
@@ -490,7 +611,7 @@ function checkValueType(contracts, sp, v, full) {
   if (sp.type === "contract") {
     const sub = contracts[sp.refName];
     if (!sub) {
-      out.push({ code: "E-CONTRACT-001", msg: `契约 ${sp.refName} 未定义（字段 ${full}）` });
+      out.push({ code: "E-CONTRACT-001", msg: `契约 ${sp.refName} 未定义（字段 ${full}）${contractHint(sp.refName, contracts)}` });
       return out;
     }
     if (v && typeof v === "object" && !Array.isArray(v)) {
@@ -644,7 +765,7 @@ function mergeContractSet(contracts, entries) {
   const list = [];
   for (const e of entries) {
     const c = contracts[e.name];
-    if (!c) return { code: "E-CONTRACT-001", msg: "sml: 应用未定义契约 `" + e.name + "`" };
+    if (!c) return { code: "E-CONTRACT-001", msg: "sml: 应用未定义契约 `" + e.name + "`" + contractHint(e.name, contracts) };
     list.push(c);
   }
   // 冲突预检：按**字段名**两两比较，与书写顺序无关
@@ -721,7 +842,7 @@ const KNOWN_FEATURES = new Set([
   "ext-rewrite", "when", "for", "typed-block",
   // 与 Rust `FEATURES` 对齐的其余 5 个（此前漏登记，导致 `@feature enable type.weak`
   // 被误报成「未知特性」E-FEATURE-003）
-  "case-insensitive", "block-name", "type.featag", "lex.ident", "type.weak",
+  "case-insensitive", "block-name", "type.featag", "lex.ident", "type.weak", "lex.quotes",
   // JS 别名 / 独有
   "top-array", "bareword-str", "escape",
 ]);
@@ -977,7 +1098,46 @@ function stripFeatureLines(text) {
   // 交给 `offsetToPosition(原文, pos)` 换算行列 —— 删行会让其后所有偏移比原文少
   // N 个字符（N = 被剥掉的指令行数），于是**每多一条 `@feature` 行，错误位置就往前
   // 漂一行**。换成等长空格后行列与原文一一对应，指令行也照样不会被词法看到。
-  return String(text).replace(/^[ \t]*@feature[^\n]*/gm, (m) => " ".repeat(m.length));
+  return stripFeatureLinesWith(text, false);
+}
+
+// 带字符串区间的版本：落在字符串里的 `@feature` 行不是指令。
+function stripFeatureLinesWith(text, quotes) {
+  const spans = computeStringSpans(text, quotes);
+  return String(text).replace(/^[ \t]*@feature[^\n]*/gm, (m, offset) =>
+    spans.some(([a, b]) => offset >= a && offset < b) ? m : " ".repeat(m.length));
+}
+
+// 判断当前扫描假设下文档是否声明了引号族（只扫真正生效的 @feature 行）。
+function declaredQuotes(text, guess) {
+  const spans = computeStringSpans(text, guess);
+  let on = false;
+  const re = /^[ \t]*@feature[ \t]+(enable|disable)[ \t]+([^\n]*)/gm;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const raw = m[0];
+    const at = m.index + (raw.length - raw.trimStart().length);
+    if (spans.some(([a, b]) => at >= a && at < b)) continue;
+    let list = m[2];
+    const cut = list.search(/#|\/\/|--/);
+    if (cut >= 0) list = list.slice(0, cut);
+    for (const w of list.split(/[\s,]+/).filter(Boolean)) {
+      if (w === "lex.quotes") on = m[1] === "enable";
+    }
+  }
+  return on;
+}
+
+// 与 Rust `strip_features_with` 同构：串区间判据依赖引号族位，而该位又由指令声明 ⇒
+// 迭代到不动点（最多 4 轮）后再剥指令行。返回 { text, quotes }。
+function quotedTextForLex(text) {
+  let guess = false;
+  for (let k = 0; k < 4; k++) {
+    const d = declaredQuotes(text, guess);
+    if (d === guess) break;
+    guess = d;
+  }
+  return { text: stripFeatureLinesWith(text, guess), quotes: guess };
 }
 
 // —— 模式 / 正则的三处上限，集中定义 ——
@@ -1566,7 +1726,8 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
   const pre = prescanRegexPatterns(text);
   // `let`：`@for` 展开时要临时换成循环体的子 token 流，展开完恢复。
   // `let` so `@for` can swap in the loop body's token slice and restore it.
-  let toks = tokenize(stripFeatureLines(pre.text));
+  const forLex = quotedTextForLex(pre.text);
+  let toks = tokenize(forLex.text, forLex.quotes);
   // 嵌套深度闸门：在入口对 token 流做一次 O(n) 线性扫描。
   // 比在每个递归点插桩更简单，也更难绕过（词法已定，括号/方括号即成对出现）。
   {
@@ -1584,6 +1745,13 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
   }
   const fragments = new Map();
   const contracts = {};
+  // 内部钩子：被 include 的子 parse 把自己的声明表写进 sink，父层在 include 处合回来
+  // （W23 方案 B：不改成整份文本展开，但片段 / 契约 / 类型对主文件可见）。
+  if (opts.__declSink) {
+    opts.__declSink.contracts = contracts;
+    opts.__declSink.fragments = fragments;
+    opts.__declSink.types = null; // @type 表在下面创建后补上
+  }
   // 弱绑定旁路表与内置契约表（宿主注入）。都**不进主树**。
   // Weak-binding side table + host-injected builtin contracts; never touch the value.
   const weakBinds = [];
@@ -1594,6 +1762,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
   const warnings = warningsOut || [];
   // @type 自定义类型：名 -> 模式数据（Loom-in-SML：规则即 SML 数据）
   const types = new Map();
+  if (opts.__declSink) opts.__declSink.types = types;
   const nsMap = {};
   let i = 0;
   const peek = () => toks[i];
@@ -1605,6 +1774,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
     const e = new Error(msg);
     e.code = code;
     e.pos = p;
+    recordError({ code, message: msg, pos: p });
     throw e;
   };
 
@@ -1633,7 +1803,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
   function literal() {
     const t = peek();
     if (!t) fail("E-PARSE-021", "sml: 期望字面量");
-    if (t.t === "str") { i++; return coerceStr(t.v, fragments, feats); }
+    if (t.t === "str") { i++; return coerceStr(t.v, fragments, feats, t.plain); }
     if (t.t === "word") { i++; return coerceWord(t.v, fragments, nsMap, feats); }
     fail("E-PARSE-021", "sml: 期望字面量, 得 " + t.t);
   }
@@ -2221,7 +2391,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
             i++;
             if (peek() && (peek().t === "word" || peek().t === "str")) {
               const dv = peek();
-              d.default = dv.t === "str" ? coerceStr(dv.v, fragments, feats)
+              d.default = dv.t === "str" ? coerceStr(dv.v, fragments, feats, dv.plain)
                                          : coerceWord(dv.v, fragments, nsMap, feats);
               i++;
             }
@@ -2362,6 +2532,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
         const childPrefix = tg.ns ? nsPrefix + tg.ns + "." : nsPrefix;
         // 外置扩展随 include 递归传递：被包含的文件里同样可以用方言指令与外置类型
         let v;
+        const declSink = {};
         try {
           v = parse(text, {
             files,
@@ -2369,7 +2540,25 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
             directives: extDirs || undefined,
             types: extTypes || undefined,
             warnings: opts.warnings,
+            __declSink: declSink,
           }, includeStack.concat(onePath), feats, callerAllowed);
+          // W23 方案 B：声明表合并回调用方，等价于文本展开的「被包含文件声明先于使用」。
+          // 顺序敏感：只合并到**这条 include 被处理时**为止，之后的 `@is` 才看得见。
+          if (declSink.contracts) {
+            for (const [k, val] of Object.entries(declSink.contracts)) {
+              if (!(k in contracts)) contracts[k] = val;
+            }
+          }
+          if (declSink.fragments) {
+            for (const [k, val] of declSink.fragments) {
+              if (!fragments.has(k)) fragments.set(k, val);
+            }
+          }
+          if (declSink.types) {
+            for (const [k, val] of declSink.types) {
+              if (!types.has(k)) types.set(k, val);
+            }
+          }
         } catch (e) {
           // 子文件里的失败：`e.pos` 属于**子文件**，直接抛出去会被画在主文件的同名行上
           // （实测：子文件第 2 行报错 → 主文件第 2 行标红，毫无关联）。
@@ -3076,7 +3265,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
         popPath();
         setField(key, subArr);
       } else if (nxt && (nxt.t === "word" || nxt.t === "str")) {
-        setField(key, nxt.t === "str" ? coerceStr(nxt.v, fragments, feats) : coerceWord(nxt.v, fragments, nsMap, feats));
+        setField(key, nxt.t === "str" ? coerceStr(nxt.v, fragments, feats, nxt.plain) : coerceWord(nxt.v, fragments, nsMap, feats));
         i++;
       } else if (colon) {
         setField(key, null);
@@ -3247,7 +3436,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
     // 按 B2 拒（Rust 同码 E-PARSE-027）—— `A B !t` 于是与 Rust 一样是错误。
     while (peek() && (peek().t === "word" || peek().t === "str")) {
       const tk = peek();
-      args.push(tk.t === "str" ? coerceStr(tk.v, fragments, feats)
+      args.push(tk.t === "str" ? coerceStr(tk.v, fragments, feats, tk.plain)
                                : coerceWord(tk.v, fragments, nsMap, feats));
       i++;
     }
@@ -3282,7 +3471,8 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
         if (pre && args.length > pre.consumed && typeof args[pre.consumed] === "string") {
           fail("E-CONTRACT-001",
             "sml: 块级标注 `" + key + "` 后的 `" + args[pre.consumed] +
-            "` 不是已定义的契约；若本意是把它作为块名，请先 `@feature enable block-name`");
+            "` 不是已定义的契约；若本意是把它作为块名，请先 `@feature enable block-name`" +
+            contractHint(args[pre.consumed], contracts));
         }
       }
       i++;
@@ -3391,7 +3581,7 @@ export function parse(text, opts, includeStackArg, effectiveFeatsArg, callerAllo
         i++;
         arr.push(parseBareBlockFrom(bareType));
       } else if (tok.t === "word" || tok.t === "str") {
-        arr.push(tok.t === "str" ? coerceStr(tok.v, fragments, feats) : coerceWord(tok.v, fragments, nsMap, feats));
+        arr.push(tok.t === "str" ? coerceStr(tok.v, fragments, feats, tok.plain) : coerceWord(tok.v, fragments, nsMap, feats));
         i++;
       } else if (tok.t === "}") {
         // W16：数组里多余的 `}` ⇒ E-PARSE-003（与 Rust 同码）。
@@ -3472,6 +3662,55 @@ export function parseSafe(text, opts) {
     };
   }
 }
+/// 一次收集多处错误（W7）。`parse` / `parseSafe` 的签名与首错行为完全不变。
+///
+/// 做法：首错照常抛出并由 `fail` / `throwCode` 记入数组；把出错位置的那个字符就地遮成空格
+/// （**不改变长度**，故后续错误的位置仍可按偏移报告），再重跑解析。重复错误或无法定位的
+/// 错误立即结束收集，最多 32 轮。全部通过时才有 `value` —— 遮罩后的值不作为文档结果返回。
+export function parseAll(text, opts) {
+  const errors = [];
+  const seen = new Set();
+  const previous = activeErrors;
+  activeErrors = errors;
+  let work = text;
+  let value;
+  let succeeded = false;
+  try {
+    for (let pass = 0; pass < 32; pass++) {
+      try {
+        value = parse(work, opts);
+        succeeded = true;
+        break;
+      } catch (e) {
+        const code = (e && e.code) || null;
+        const message = String((e && e.message) || e);
+        const pos = typeof e?.pos === "number" ? e.pos : null;
+        const last = errors[errors.length - 1];
+        if (!(last && last.code === code && last.message === message
+              && last.pos === (pos ?? undefined))) {
+          errors.push({ code, message, ...(pos == null ? {} : { pos }) });
+        }
+        const line = pos == null ? -1 : work.slice(0, pos).split("\n").length - 1;
+        const key = code + "|" + line + "|" + message;
+        if (seen.has(key)) break;
+        seen.add(key);
+        if (pos == null || pos < 0 || pos >= work.length) break;
+        // 「遇到文件结尾」这类错误遮罩单字救不回来，再跑只会平移同一个错误。
+        if (message.includes("遇到文件结尾")) break;
+        const ch = work[pos];
+        if (ch === "\n" || ch === "\r") break;
+        const masked = work.slice(0, pos) + " " + work.slice(pos + 1);
+        if (masked === work) break;
+        work = masked;
+      }
+    }
+  } finally {
+    activeErrors = previous;
+  }
+  if (succeeded && errors.length === 0) return { ok: true, value, errors };
+  return { ok: false, errors };
+}
+
 // 序列化：见 `js/src/dump.mjs`（本文件 re-export，对外 API 不变）。
 import { stringify } from "./src/dump.mjs";
 export { stringify, dump } from "./src/dump.mjs";

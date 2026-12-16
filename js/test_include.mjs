@@ -119,5 +119,36 @@ const keys = (v) => Object.keys(v).sort().join(",");
   }
 }
 
+
+
+// ⑨ W23：被包含文件里的契约 / 片段 / 类型对主文件可见（顺序敏感）
+{
+  const defs = '@contract S { n: int default 7 }\n@frag { z: 2 }\n'
+    + '@type name: T { 序列: [ { 类: 数字, 次: 3 } ] }\n@contract U { code: T }\n';
+  const files = { "defs.sml": defs };
+  const r = P('include "defs.sml"\na { @is S\n  n: 1\n}\nb: &frag\nc { @is U\n  code: "123"\n}\n', { files });
+  check(r.ok && r.value.a.n === 1 && r.value.b.z === 2 && r.value.c.code === "123",
+    '⑨ 被 include 的契约 / 片段 / 类型可见', r.ok ? JSON.stringify(r.value) : r.error);
+  const late = P('a { @is S\n  n: 1\n}\ninclude "defs.sml"\n', { files });
+  check(late.code === "E-CONTRACT-001",
+    '⑨ 顺序敏感：include 之前的 @is 仍报 E-CONTRACT-001', late.code);
+}
+
+// ⑩ W23：examples/app.sml 在 JS 下的值树与 Rust 一致
+{
+  const fs = await import("node:fs");
+  const app = fs.readFileSync("examples/app.sml", "utf-8");
+  const common = fs.readFileSync("examples/common.sml", "utf-8");
+  const r = P(app, { files: { "common.sml": common } });
+  const want = {
+    api: { name: "gateway", port: 443, tls: true, env: "prod" },
+    network: { region: "cn-north-1", dns: "internal.example.com", timeout: 30 },
+    auth: { clientId: "", clientSecret: "", issuer: "https://sso.swebase.cn" },
+  };
+  const sorted = (o) => Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
+  check(r.ok && JSON.stringify(sorted(r.value)) === JSON.stringify(sorted(want)),
+    '⑩ app.sml 值树与 Rust 一致', r.ok ? JSON.stringify(r.value) : r.error);
+}
+
 console.log(bad === 0 ? "ALL PASS" : `${bad} FAILED`);
 process.exit(bad === 0 ? 0 : 1);
