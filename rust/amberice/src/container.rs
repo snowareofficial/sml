@@ -925,7 +925,7 @@ impl Default for DumpOptions {
 ///
 /// 为什么不在写侧硬拒「不在 `known_capabilities()` 里」的名字：那会掐死「声明未来能力」
 /// 这条唯一扩展通道（`sig` / `dir` 就是这么来的）。属于规范与否由
-/// [`crate::manifest::registered_capabilities`] 回答，治理规则见 spec §21.4。
+/// [`crate::manifest::registered_capabilities`] 回答，治理规则见 spec §21.2。
 fn validate_caps(opts: &DumpOptions) -> Result<(), ContainerError> {
     let mut seen: Vec<&str> = Vec::new();
     for name in opts.caps_required.iter().chain(opts.caps_optional.iter()) {
@@ -1924,6 +1924,36 @@ pub fn body<'a>(
         });
     }
     Ok(&bytes[start..end])
+}
+
+/// 按段表顺序读取全部 `USER`（`0xF0..=0xFF`）应用扩展段（§19.15）。
+/// ｜ Read all application extension segments in segment-table order.
+///
+/// 段体 = `submagic[4] ‖ version[1] ‖ payload`；容器不解释 `submagic` 是否重复。
+/// ｜ Body layout is fixed; duplicate submagic values are not checked here.
+pub fn user_segments(bytes: &[u8]) -> Result<Vec<UserSegment>, ContainerError> {
+    let info = info(bytes)?;
+    let mut out = Vec::new();
+    for seg in info
+        .segments
+        .iter()
+        .filter(|s| (0xF0..=0xFF).contains(&s.header.seg_id))
+    {
+        let raw = body(bytes, seg)?;
+        if raw.len() < 5 {
+            return Err(ContainerError::TooShort {
+                len: raw.len(),
+                need: 5,
+            });
+        }
+        out.push(UserSegment {
+            seg_id: seg.header.seg_id,
+            submagic: [raw[0], raw[1], raw[2], raw[3]],
+            version: raw[4],
+            payload: raw[5..].to_vec(),
+        });
+    }
+    Ok(out)
 }
 
 /// Deserialize a complete `.ambr` file back into a `Value`.
@@ -2934,7 +2964,7 @@ pub fn check(bytes: &[u8]) -> Result<CheckReport, ContainerError> {
             }
             if !unregistered.is_empty() {
                 lines.push(format!(
-                    "caps      未登记（不在 §21.4 表里）：{}",
+                    "caps      未登记（不在 §21.2 表里）：{}",
                     unregistered.join(", ")
                 ));
             }

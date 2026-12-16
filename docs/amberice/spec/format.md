@@ -1458,7 +1458,7 @@ $ amberice verify base.ambr --trust fd4f90d0…         # 有人拿未签名件�
 | 概念 | 函数 / 字段 | 回答什么 | 后果 |
 |---|---|---|---|
 | 本构建**理解** | `CapabilityRegistry::known`（随 feature） | 「这个文件我能完整处理吗」 | `required` 缺 ⇒ 拒；`optional` 缺 ⇒ 跳过 |
-| 格式**已登记** | `CapabilityRegistry::registered` / `registered_capabilities()` | 「这个名字属于本规范吗」 | 未登记 ⇒ `check` 标「未登记（不在 §21.4）」 |
+| 格式**已登记** | `CapabilityRegistry::registered` / `registered_capabilities()` | 「这个名字属于本规范吗」 | 未登记 ⇒ `check` 标「未登记（不在 §21.2）」 |
 | **分类** | `CapabilityRegistry::status()` → `CapStatus::{Known, Pruned, Unregistered}` | 「这个名字对**本构建**是哪一类」 | `check` 分三态打印；`verdict()` 只此一条判据 |
 
 **准入规则（加一个名字必须同时做三件事）**：
@@ -1469,6 +1469,10 @@ $ amberice verify base.ambr --trust fd4f90d0…         # 有人拿未签名件�
 
 缺任一条视为未登记。**未登记的名字写侧仍然允许**（否则「声明未来能力」这条唯一扩展
 通道就被掐死），但 `amberice check` 会把它标出来，评审时看得见。
+
+**已登记的名字**：`user.ube`（用于 `USER` 0xF0 段的 UBE 应用扩展清单；读不懂时
+required → 拒、optional → 跳过）。跨端向量待补（`vectors.rs` 用例表不支持 caps；
+各端脚本按 22 例计数）。
 
 **写侧只校验格式**：名字必须是小写标识符（`[a-z0-9.-]`、不以数字开头）、不得重复
 （`required` 与 `optional` 之间也算重复）。错误码 `bad-capability-name` /

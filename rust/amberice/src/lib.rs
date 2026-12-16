@@ -247,7 +247,7 @@ pub use sml_value::CanonicalValue;
 pub use container::{
     base_value, base_value_with_keys, check, dump, dump_with, dump_encrypted, embed_body, get,
     get_encrypted, info, load, load_encrypted, pack, pack_iter, pack_iter_with, pack_with, payload,
-    payloads, CheckReport, ContainerError, DumpOptions, FileInfo,
+    payloads, user_segments, CheckReport, ContainerError, DumpOptions, FileInfo,
 };
 /// 调用方自备每文件盐的加密写入口：两种档位都可用（no_std 的唯一加密写法）。
 /// ｜ Encrypt with a caller-supplied per-file salt; available in both tiers.
