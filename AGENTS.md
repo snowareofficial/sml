@@ -65,3 +65,10 @@ README 有 `.en.md` 对，错误码文案走 `errors/codes.sml`（生成五端�
 3. **理由不进签名处**：为何这样设计、与谁不合并、兼容约束、回归钉子，
    放模块级 `//!` 或 `docs/` 规范；`//!` 可展开，仍不写历史（归 `git log` / `docs/changes.sml`）。
 4. **示例可留**：doctest 同时是回归钉子。
+
+## 7. 会话上下文纪律
+
+- 新任务 / 换话题开新会话；不要 resume 已达数十万 token 的旧会话。
+- 进度靠提交、`docs/` 与简短交接说明传递，不靠把整段历史一直带着。
+- 读大文件（`TODO.md` / `CHANGELOG.md` / `HANDOFF.md` / 规范）先 `search_content` 定位，再用 `offset`/`limit` 分段读；不要整篇读入。
+- 搜索先收窄目录 / glob，避免全仓反复扫。
