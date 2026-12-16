@@ -2,6 +2,12 @@
 ** 2. 词法
 ** ===================================================================== */
 
+/* 内部特性位（与 c/sml_rs.h 的 SML_F_QUOTES / Rust 第 20 位同值）。
+   本文件的实现不 include sml_rs.h，故在此就地定义。 */
+#ifndef SML_F_QUOTES
+#define SML_F_QUOTES (1u << 20)
+#endif
+
 typedef enum {
     T_LBRACE, T_RBRACE, T_LBRACK, T_RBRACK, T_COMMA, T_COLON, T_AT, T_BAREAT,
     T_QMARK, T_EQ,   /* 契约修饰符 ? 与默认值 = (独立 token, 确保 str? / = 不并入裸词) */
@@ -15,6 +21,7 @@ typedef struct {
     char *v;      /* T_STR / T_WORD 的内容（NUL 结尾，兼容 C 串用法） */
     size_t len;   /* 字节长度：引号串解码后可能含 `\0`，此时 strlen 不够用 */
     int line;     /* 该 token 起始行（1 起）；任务 D 的 @is 同行判据用 */
+    int plain;    /* 1 = `'…'` / `'''…'''` 已解码且不插值（lex.quotes） */
 } token;
 
 typedef struct {
@@ -55,6 +62,7 @@ static void lex_push(lexer *lx, tok_type t, char *v) {
     lx->toks[lx->n].v = v;
     lx->toks[lx->n].len = v ? strlen(v) : 0;
     lx->toks[lx->n].line = lx->cur_line;
+    lx->toks[lx->n].plain = 0;
     lx->n++;
 }
 
@@ -76,7 +84,125 @@ static void lex_pushn(lexer *lx, tok_type t, const char *v, size_t n) {
     lx->toks[lx->n].v = copy;
     lx->toks[lx->n].len = n;
     lx->toks[lx->n].line = lx->cur_line;
+    lx->toks[lx->n].plain = 0;
     lx->n++;
+}
+
+/* 引号族结构扫描：与 Rust `sml_lex::scan_string_at` 同判据。
+   tokenize 与 `@feature` 预扫共用这一个函数，杜绝两端判据漂移。 */
+typedef enum { SQ_DOUBLE, SQ_SINGLE, SQ_TRIPLE_DOUBLE, SQ_TRIPLE_SINGLE } str_kind;
+typedef struct {
+    str_kind kind;
+    const char *content, *ce;   /* 内容 [content, ce) */
+    const char *end;            /* 闭合引号之后（未闭合 = EOF） */
+    int closed, has_escapes, interpolates;
+} str_scan;
+
+static str_scan scan_string_at_c(const char *start, unsigned features) {
+    char q = *start;
+    str_scan r;
+    memset(&r, 0, sizeof(r));
+    (void)features;  /* `'` 的开关由调用方分支判定 */
+    int triple = start[1] == q && start[2] == q;
+    r.kind = q == '"' ? (triple ? SQ_TRIPLE_DOUBLE : SQ_DOUBLE)
+                      : (triple ? SQ_TRIPLE_SINGLE : SQ_SINGLE);
+    r.content = start + (triple ? 3 : 1);
+    r.has_escapes = (r.kind != SQ_TRIPLE_SINGLE);
+    r.interpolates = (r.kind == SQ_DOUBLE || r.kind == SQ_TRIPLE_DOUBLE);
+    const char *i = r.content;
+    while (*i) {
+        int closes = triple ? (i[0] == q && i[1] == q && i[2] == q) : (i[0] == q);
+        if (closes) {
+            r.ce = i;
+            r.end = i + (triple ? 3 : 1);
+            r.closed = 1;
+            return r;
+        }
+        if (r.has_escapes && *i == '\\' && i[1]) { i += 2; continue; }
+        i++;
+    }
+    r.ce = i;
+    r.end = i;
+    r.closed = 0;
+    return r;
+}
+
+/* `'…'`：只认 `\\` 与 `\'`；其余反斜杠原样保留。 */
+static void unescape_single_range(const char *raw, size_t rawlen, char *sb, size_t *slenp) {
+    size_t slen = 0, i;
+    for (i = 0; i < rawlen; i++) {
+        if (raw[i] == '\\' && i + 1 < rawlen && (raw[i + 1] == '\\' || raw[i + 1] == '\'')) {
+            sb[slen++] = raw[i + 1];
+            i++;
+        } else {
+            sb[slen++] = raw[i];
+        }
+    }
+    sb[slen] = '\0';
+    *slenp = slen;
+}
+
+/* `"…"` / `"""…"""`：双引号转义集，错误码与既有路径一致（004 / 005 / 006）。 */
+static void decode_double_range(lexer *lx, const char *raw, size_t rawlen,
+                                char *sb, size_t *slenp) {
+    const char *p = raw, *end = raw + rawlen;
+    size_t slen = 0;
+    while (p < end) {
+        char cc = *p;
+        if (cc == '"') { sb[slen++] = *p++; continue; }  /* 三段串内部的单个 `"` */
+        if (cc != '\\') { sb[slen++] = *p++; continue; }
+        if (p + 1 >= end) {
+            lex_err(lx, SML_E_LEX_006 " 字符串中的转义符后遇到文件结束");
+            break;
+        }
+        p++;
+        char e = *p;
+        switch (e) {
+            case 'n': sb[slen++] = '\n'; break;
+            case 't': sb[slen++] = '\t'; break;
+            case 'r': sb[slen++] = '\r'; break;
+            case '0': sb[slen++] = '\0'; break;
+            case '"': sb[slen++] = '"'; break;
+            case '\\': sb[slen++] = '\\'; break;
+            case 'u': {
+                int has_brace = 0;
+                if (p + 1 < end && *(p + 1) == '{') { has_brace = 1; p++; }
+                unsigned long cp = 0;
+                int cnt = 0, bad = 0;
+                while (1) {
+                    if (has_brace) {
+                        if (p + 1 < end && *(p + 1) == '}') { p++; break; }
+                        if (p + 1 >= end) { bad = 1; break; }
+                    } else {
+                        if (cnt >= 4) break;
+                        if (p + 1 >= end) { bad = 1; break; }
+                    }
+                    int h = hexdigit((unsigned char)*(p + 1));
+                    if (h < 0) { bad = 1; break; }
+                    cp = cp * 16 + (unsigned long)h;
+                    cnt++;
+                    p++;
+                }
+                if (!bad && !has_brace && cnt != 4) bad = 1;
+                if (!bad && cnt == 0) bad = 1;
+                if (!bad && (cp > 0x10FFFFUL ||
+                             (cp >= 0xD800UL && cp <= 0xDFFFUL))) bad = 1;
+                if (bad)
+                    lex_err(lx, SML_E_LEX_005
+                            " Unicode 转义非法（位数不足、非十六进制、或非法码点）");
+                else
+                    put_utf8(sb, &slen, cp);
+                break;
+            }
+            default:
+                lex_err(lx, SML_E_LEX_004
+                        " 字符串含未知转义符 \\%c（仅支持 \\n \\t \\r \\0 \\\" \\\\ \\uXXXX）", e);
+                break;
+        }
+        p++;
+    }
+    sb[slen] = '\0';
+    *slenp = slen;
 }
 
 static void lex_free(lexer *lx) {
@@ -127,100 +253,40 @@ static void lex_run(lexer *lx, const char *text) {
             }
             if (!closed)
                 lex_err(lx, SML_E_LEX_003 " 未闭合的块注释 _* ... *_（遇到文件结尾）");
-        } else if (c == '"') {
+        } else if (c == '"' || (c == '\'' && (lx->features & SML_F_QUOTES))) {
             FLUSH();
-            p++;
+            str_scan sc = scan_string_at_c(p, lx->features);
+            size_t rawlen = (size_t)(sc.ce - sc.content);
+            int plain = (sc.kind == SQ_SINGLE || sc.kind == SQ_TRIPLE_SINGLE);
             char sb[4096];
             size_t slen = 0;
-            int closed = 0;   /* 见过结束引号；否则 EOF ⇒ E-LEX-001 */
-            while (*p) {
-                if (*p == '"') { p++; closed = 1; break; }
-                /* 转义符后**直接**遇文件结尾 ⇒ E-LEX-006（与 Rust 词法层同码）。
-                   语义上不是「少了结束引号」，而是「少了一个被转义的字符」——
-                   修复动作不同（补字符 vs 补引号），故不能并进 001。
-                   T21 裁决（2026-11-06）：五端统一到 006。 */
-                if (*p == '\\' && !p[1]) {
-                    lex_err(lx, SML_E_LEX_006 " 字符串中的转义符后遇到文件结束");
-                    break;
-                }
-                if (*p == '\\' && p[1]) {
-                    p++;
-                    char e = *p;
-                    switch (e) {
-                        case 'n': sb[slen++] = '\n'; break;
-                        case 't': sb[slen++] = '\t'; break;
-                        case 'r': sb[slen++] = '\r'; break;
-                        case '0': sb[slen++] = '\0'; break;
-                        case '"': sb[slen++] = '"'; break;
-                        case '\\': sb[slen++] = '\\'; break;
-                        case 'u': {
-                            /* \uXXXX（定长四位）或 \u{...}。两类失败都报 E-LEX-005：
-                               ① 定长形式**不足 4 位**（改前照收：`"\u12"` 静默变成控制字符
-                                  U+0012，Rust/JS 都报 005，C 是唯一的异类）；
-                               ② 非十六进制、花括号未闭合、空 hex；
-                               ③ 非法码点（代理区 D800-DFFF / 超出 U+10FFFF）——
-                                  put_utf8 会把它们编成非法 UTF-8，正是 Rust
-                                  `char::from_u32` 拒绝的那两类。 */
-                            int has_brace = 0;
-                            if (*(p + 1) == '{') { has_brace = 1; p++; }
-                            unsigned long cp = 0;
-                            int cnt = 0, bad = 0;
-                            while (1) {
-                                if (has_brace) {
-                                    if (*(p + 1) == '}') { p++; break; }
-                                    if (!*(p + 1)) { bad = 1; break; }
-                                } else {
-                                    if (cnt >= 4) break;
-                                }
-                                int h = hexdigit((unsigned char)*(p + 1));
-                                if (h < 0) { bad = 1; break; }
-                                cp = cp * 16 + (unsigned long)h;
-                                cnt++;
-                                p++;
-                            }
-                            if (!bad && !has_brace && cnt != 4) bad = 1;
-                            if (!bad && cnt == 0) bad = 1;
-                            if (!bad && (cp > 0x10FFFFUL ||
-                                         (cp >= 0xD800UL && cp <= 0xDFFFUL))) bad = 1;
-                            if (bad)
-                                lex_err(lx, SML_E_LEX_005
-                                        " Unicode 转义非法（位数不足、非十六进制、或非法码点）");
-                            else
-                                put_utf8(sb, &slen, cp);
-                            break;
-                        }
-                        default:
-                            /* 未知转义 ⇒ E-LEX-004。改前 default 只把该字符原样收下、
-                               **反斜杠直接丢掉**：`"C:\Users"` 静默变成 `C:Users`
-                               （路径/正则被悄悄改坏）。Rust 与 C++ 同为严格策略。 */
-                            lex_err(lx, SML_E_LEX_004
-                                    " 字符串含未知转义符 \\%c（仅支持 \\n \\t \\r \\0 \\\" \\\\ \\uXXXX）", e);
-                            break;
-                    }
-                    p++;
-                } else {
-                    sb[slen++] = *p++;
-                }
-                if (slen >= sizeof(sb) - 5) break;
+            if (sc.kind == SQ_SINGLE) {
+                unescape_single_range(sc.content, rawlen, sb, &slen);
+            } else if (sc.kind == SQ_TRIPLE_SINGLE) {
+                if (rawlen >= sizeof(sb) - 1) rawlen = sizeof(sb) - 1;
+                memcpy(sb, sc.content, rawlen);
+                sb[rawlen] = '\0';
+                slen = rawlen;
+            } else {
+                decode_double_range(lx, sc.content, rawlen, sb, &slen);
             }
-            sb[slen] = '\0';
-            /* 未闭合字符串 ⇒ E-LEX-001（改前把余下全文当串内容，静默吞掉整篇）。
-               注意只在**真的遇到文件结尾**时报：上面那个缓冲区保护 break 不属于此条件。 */
-            if (!closed && *p == '\0')
-                lex_err(lx, SML_E_LEX_001 " 字符串未闭合（缺少结束引号）");
-            /* 内插 `$env.NAME`（与 Rust `interp_str` 同语义）：NAME 取 [字母数字_ .]，
-               取到第一个其它字符为止；无 `$env.` 或名字为空时原样保留。
-               原先只做「整串恰为 `$env.NAME`」，内嵌形式不替换 —— 那是 conformance 26
-               的分歧；四端统一为内插后该用例转 AGREE。
-               ｜ Inline `$env.NAME`, same semantics as the Rust reference. */
-            /* env 门控：引号串含 `$env.` 且未开 env ⇒ E-FEATURE-002（与 Rust 同判据）。
-               `lx->features` 由预处理扫出，词法阶段可用。 */
-            if (strstr(sb, "$env.") != NULL && !(lx->features & (1u << 2))) {
-                lex_err(lx, SML_E_FEATURE_002
-                        " 字符串 `\"%s\"` 无法解析：未启用特性 `env`", sb);
+            if (!sc.closed) {
+                if (sc.interpolates && rawlen > 0 && sc.ce[-1] == '\\')
+                    lex_err(lx, SML_E_LEX_006 " 字符串中的转义符后遇到文件结束");
+                else
+                    lex_err(lx, SML_E_LEX_001 " 字符串未闭合（缺少结束引号）");
+                lex_pushn(lx, T_STR, sb, slen);
+                lx->toks[lx->n - 1].plain = plain;
+                p = sc.end;
                 break;
             }
-            {
+            /* 内插 `$env.NAME` 只对双引号族生效；单引号族原样返回。 */
+            if (!plain) {
+                if (strstr(sb, "$env.") != NULL && !(lx->features & (1u << 2))) {
+                    lex_err(lx, SML_E_FEATURE_002
+                            " 字符串 `\"%s\"` 无法解析：未启用特性 `env`", sb);
+                    break;
+                }
                 char tmp[sizeof(sb)];
                 const char *src = sb;
                 size_t ti = 0;
@@ -253,9 +319,9 @@ static void lex_run(lexer *lx, const char *text) {
                 tmp[ti] = '\0';
                 if (changed) { memcpy(sb, tmp, ti + 1); slen = ti; }
             }
-            /* 按**字节长度**入队：`\0` 转义解出的真 NUL 之后还有内容，
-               strdup 会在 NUL 处截断（台账 S-06 的 C 半）。 */
             lex_pushn(lx, T_STR, sb, slen);
+            lx->toks[lx->n - 1].plain = plain;
+            p = sc.end;
         } else if (c == '{') { FLUSH(); lex_push(lx, T_LBRACE, NULL); p++; }
         else if (c == '}') { FLUSH(); lex_push(lx, T_RBRACE, NULL); p++; }
         else if (c == '[') { FLUSH(); lex_push(lx, T_LBRACK, NULL); p++; }

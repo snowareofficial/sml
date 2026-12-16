@@ -1,5 +1,5 @@
 # conformance: value
-# conformance: skip-endpoints c, cpp, js, lua
+# conformance: 
 # `lex.quotes` 开启后的**三引号**族：
 #   - `"""…"""`：转义与插值同 `"…"`，内部允许单个 `"`；
 #   - `'''…'''`：**完全原样**（无转义、无插值）；

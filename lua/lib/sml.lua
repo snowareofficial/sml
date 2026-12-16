@@ -69,7 +69,7 @@ for i, n in ipairs({
   "top-level-array", "namespace", "implicit-ns", "multi-include",
   "glob-include", "regex-include", "ext-rewrite", "when", "for",
   "typed-block", "case-insensitive", "block-name", "type.featag",
-  "lex.ident", "type.weak",
+  "lex.ident", "type.weak", "lex.quotes",
 }) do SML_FEATURE_NAMES[n] = i - 1 end
 
 -- ---------------------------------------------------------------------------
@@ -221,13 +221,86 @@ local function version_lit_major(raw)
   return 0
 end
 
+------------------------------------------------------------------------------
+-- 引号族：与 Rust `sml_lex::scan_string_at` 同判据的唯一结构扫描。
+-- 词法与 `@feature` 预扫共用，杜绝「区间表认 `'`、词法器不认」这类同端打架。
+local PLAIN_MARK = "\1"   -- 不插值字符串的内部 token 前缀（源文里不会出现 SOH）
+
+local function scan_string_at(text, start, quotes)
+  local q = string.sub(text, start, start)
+  if q ~= '"' and q ~= "'" then return nil end
+  if q == "'" and not quotes then return nil end
+  local n = #text
+  local triple = start + 2 <= n and string.sub(text, start + 1, start + 1) == q
+    and string.sub(text, start + 2, start + 2) == q
+  local kind
+  if q == '"' then kind = triple and "tripleDouble" or "double"
+  else kind = triple and "tripleSingle" or "single" end
+  local content_start = start + (triple and 3 or 1)
+  local has_escapes = (kind ~= "tripleSingle")
+  local i = content_start
+  while i <= n do
+    local closes
+    if triple then
+      closes = string.sub(text, i, i) == q and i + 2 <= n
+        and string.sub(text, i + 1, i + 1) == q and string.sub(text, i + 2, i + 2) == q
+    else
+      closes = string.sub(text, i, i) == q
+    end
+    if closes then
+      return { kind = kind, content_start = content_start, content_end = i - 1,
+               stop = i + (triple and 2 or 0), closed = true, has_escapes = has_escapes }
+    end
+    if has_escapes and string.sub(text, i, i) == "\\" then i = i + 2 else i = i + 1 end
+  end
+  return { kind = kind, content_start = content_start, content_end = n,
+           stop = n, closed = false, has_escapes = has_escapes }
+end
+
+-- 字符串区间表（1 起算、闭区间），供 `@feature` 预扫排除字符串内的行。
+local function compute_string_spans(text, quotes)
+  local spans = {}
+  local i, n = 1, #text
+  while i <= n do
+    local c, c2 = string.sub(text, i, i), string.sub(text, i + 1, i + 1)
+    if c == "#" or (c == "-" and c2 == "-") or (c == "/" and c2 == "/") then
+      while i <= n and string.sub(text, i, i) ~= "\n" do i = i + 1 end
+    elseif c == "/" and c2 == "*" then
+      i = i + 2
+      while i <= n and not (string.sub(text, i, i) == "*" and string.sub(text, i + 1, i + 1) == "/") do i = i + 1 end
+      i = i + 2
+    elseif c == "_" and c2 == "*" then
+      i = i + 2
+      while i <= n and not (string.sub(text, i, i) == "*" and string.sub(text, i + 1, i + 1) == "_") do i = i + 1 end
+      i = i + 2
+    elseif c == '"' or (c == "'" and quotes) then
+      local sc = scan_string_at(text, i, quotes)
+      if sc then
+        spans[#spans + 1] = { i, sc.stop }
+        i = math.max(sc.stop + 1, i + 1)
+      else i = i + 1 end
+    else
+      i = i + 1
+    end
+  end
+  return spans
+end
+
+local function pos_in_spans(spans, pos)
+  for _, s in ipairs(spans) do
+    if pos >= s[1] and pos <= s[2] then return true end
+  end
+  return false
+end
+
 -- 预处理：扫行首的 `@feature enable|disable <名>`，算出初始特性集（表，位序 0 起）。
 -- 必须在 tokenize 前调用（与 Rust `strip_features` 同定位）：顶层数组形态判定
 -- 等都要看到 `@feature` 的效果。解析主循环仍会再处理（幂等）。
-local function scan_features(text)
+local function scan_features(text, quotes)
   local feats = {}
   for b = 0, 7 do feats[b] = true end
   local pos, n = 1, #text
+  local spans = compute_string_spans(text, quotes or false)
   while pos <= n do
     local eol = string.find(text, "\n", pos, true)
     local line
@@ -235,7 +308,7 @@ local function scan_features(text)
     local lead = string.match(line, "^[ \t]*")
     local rest = string.sub(line, #lead + 1)
     local sub = string.match(rest, "^@feature[ \t]+(%a+)")
-    if sub == "enable" or sub == "disable" then
+    if (sub == "enable" or sub == "disable") and not pos_in_spans(spans, pos) then
       local on = (sub == "enable")
       local tail = string.sub(rest, #("@feature") + 1)
       tail = string.gsub(tail, "^[ \t]+" .. sub, "")
@@ -248,6 +321,19 @@ local function scan_features(text)
     end
     if not eol then break end
     pos = eol + 1
+  end
+  return feats
+end
+
+-- 迭代到不动点：`lex.quotes` 位决定字符串区间，区间又决定哪些 `@feature` 行算指令。
+local function scan_features_fixed(text)
+  local quotes = false
+  local feats
+  for _ = 1, 4 do
+    feats = scan_features(text, quotes)
+    local declared = (feats[20] == true)
+    if declared == quotes then break end
+    quotes = declared
   end
   return feats
 end
@@ -475,7 +561,84 @@ local NULL = {}
 --   其余按空白分词；`#` 行注释（引号外）
 --   冒号 `:` 独立成 token（便于 `key: value` 识别）
 ------------------------------------------------------------------------------
-local function tokenize(text)
+-- `"…"` / `"""…"""` 的解码：沿用既有双引号转义集（未知转义 004 / Unicode 005 /
+-- 转义后遇 EOF 006），插值仍由 coerce 统一处理。
+local function decode_double(s)
+  local qb = {}
+  local j = 1
+  local n = #s
+  while j <= n do
+    local cc = string.sub(s, j, j)
+    if cc == "\\" then
+      if j >= n then fail("E-LEX-006", "字符串中的转义符后遇到文件结束") end
+      j = j + 1
+      local e = string.sub(s, j, j)
+      if e == "n" then qb[#qb+1] = "\n"
+      elseif e == "t" then qb[#qb+1] = "\t"
+      elseif e == "r" then qb[#qb+1] = "\r"
+      elseif e == "0" then qb[#qb+1] = "\0"
+      elseif e == "\\" then qb[#qb+1] = "\\"
+      elseif e == '"' then qb[#qb+1] = '"'
+      elseif e == "u" then
+        local has_brace = false
+        if string.sub(s, j + 1, j + 1) == "{" then has_brace = true; j = j + 1 end
+        local cp, cnt, bad = 0, 0, false
+        while true do
+          if has_brace then
+            if string.sub(s, j + 1, j + 1) == "}" then j = j + 1; break end
+            if j >= n then bad = true; break end
+          else
+            if cnt >= 4 then break end
+          end
+          local h = tonumber(string.sub(s, j + 1, j + 1), 16)
+          if h == nil then bad = true; break end
+          cp = cp * 16 + h
+          cnt = cnt + 1
+          j = j + 1
+        end
+        if not bad and not has_brace and cnt ~= 4 then bad = true end
+        if not bad and cnt == 0 then bad = true end
+        if not bad and (cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) then bad = true end
+        if bad then
+          fail("E-LEX-005", "Unicode 转义非法（位数不足、非十六进制、或非法码点）")
+        else
+          qb[#qb+1] = put_utf8(cp)
+        end
+      else
+        fail("E-LEX-004", "字符串含未知转义符 \\" .. e .. "（仅支持 \\n \\t \\r \\0 \\\" \\\\ \\uXXXX）")
+      end
+    else
+      qb[#qb+1] = cc
+    end
+    j = j + 1
+  end
+  return table.concat(qb)
+end
+
+-- `'…'` 只认 `\\` 与 `\'`；`'''…'''` 完全原样。二者都不插值。
+local function unescape_single(s)
+  local out = {}
+  local i, n = 1, #s
+  while i <= n do
+    local c = string.sub(s, i, i)
+    if c == "\\" then
+      local nx = (i < n) and string.sub(s, i + 1, i + 1) or ""
+      if nx == "\\" or nx == "'" then
+        out[#out + 1] = nx
+        i = i + 2
+      else
+        out[#out + 1] = "\\"
+        i = i + 1
+      end
+    else
+      out[#out + 1] = c
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+local function tokenize(text, quotes)
   local toks = {}
   local lines = {}   -- 与 toks 同下标：每个 token 的起始行（1 起；任务 D 的 @is 同行判据用）
   local i, n = 1, #text
@@ -536,71 +699,28 @@ local function tokenize(text)
         i = i + 1
       end
       if not closed then fail("E-LEX-003", "未闭合的块注释 _* ... *_（遇到文件结尾）") end
-    elseif c == '"' then
+    elseif c == '"' or (c == "'" and quotes) then
       flush()
-      local j = i + 1
-      local qb = {}
-      local closed = false
-      while j <= n do
-        local cc = string.sub(text, j, j)
-        if cc == '"' then closed = true; break end
-        -- 转义符后**直接**遇文件结尾 ⇒ E-LEX-006（与 Rust 词法层同码）。
-        -- 语义上不是「少了结束引号」，而是「少了一个被转义的字符」。
-        -- T21 裁决（2026-11-06）：五端统一到 006。
-        if cc == "\\" and j >= n then
-          fail("E-LEX-006", "字符串中的转义符后遇到文件结束")
-        end
-        if cc == "\\" and j < n then
-          j = j + 1
-          local e = string.sub(text, j, j)
-          -- 完整 Lua 风格转义
-          -- 仅支持：n t r 0 " \ u；其余（含 a b f v '）一律报 E-LEX-004
-          if e == "n" then qb[#qb+1] = "\n"
-          elseif e == "t" then qb[#qb+1] = "\t"
-          elseif e == "r" then qb[#qb+1] = "\r"
-          elseif e == "0" then qb[#qb+1] = "\0"
-          elseif e == "\\" then qb[#qb+1] = "\\"
-          elseif e == '"' then qb[#qb+1] = '"'
-          elseif e == "u" then
-            -- A5：\uXXXX（定长四位）或 \u{...}，非法 ⇒ E-LEX-005
-            local has_brace = false
-            if string.sub(text, j + 1, j + 1) == "{" then has_brace = true; j = j + 1 end
-            local cp = 0
-            local cnt = 0
-            local bad = false
-            while true do
-              if has_brace then
-                if string.sub(text, j + 1, j + 1) == "}" then j = j + 1; break end
-                if j >= n then bad = true; break end
-              else
-                if cnt >= 4 then break end
-              end
-              local h = tonumber(string.sub(text, j + 1, j + 1), 16)
-              if h == nil then bad = true; break end
-              cp = cp * 16 + h
-              cnt = cnt + 1
-              j = j + 1
-            end
-            if not bad and not has_brace and cnt ~= 4 then bad = true end
-            if not bad and cnt == 0 then bad = true end
-            if not bad and (cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) then bad = true end
-            if bad then
-              fail("E-LEX-005", "Unicode 转义非法（位数不足、非十六进制、或非法码点）")
-            else
-              qb[#qb+1] = put_utf8(cp)
-            end
-          else
-            fail("E-LEX-004", "字符串含未知转义符 \\" .. e .. "（仅支持 \\n \\t \\r \\0 \\\" \\\\ \\uXXXX）")
+      local sc = scan_string_at(text, i, quotes)
+      if not sc then
+        buf[#buf+1] = c
+        i = i + 1
+      else
+        local raw = string.sub(text, sc.content_start, sc.content_end)
+        local val, plain
+        if sc.kind == "single" then val = unescape_single(raw); plain = true
+        elseif sc.kind == "tripleSingle" then val = raw; plain = true
+        else val = decode_double(raw); plain = false end
+        if not sc.closed then
+          if not plain and #raw > 0 and string.sub(raw, #raw, #raw) == "\\" then
+            fail("E-LEX-006", "字符串中的转义符后遇到文件结束")
           end
-        else
-          qb[#qb+1] = cc
+          fail("E-LEX-001", "字符串未闭合（缺少结束引号）")
         end
-        j = j + 1
+        toks[#toks+1] = plain and (PLAIN_MARK .. val) or ('"' .. val .. '"')
+        lines[#toks] = cur_line
+        i = sc.stop + 1
       end
-      if not closed then fail("E-LEX-001", "字符串未闭合（缺少结束引号）") end
-      toks[#toks+1] = '"' .. table.concat(qb) .. '"'  -- 保留引号标记便于 coerce 识别
-      lines[#toks] = cur_line
-      i = j + 1
     elseif c == "{" or c == "}" or c == "[" or c == "]" or c == "," then
       flush()
       toks[#toks+1] = c
@@ -648,6 +768,8 @@ local deep_copy  -- 前向声明
 
 local function coerce(tok, fragments)
   if tok == nil then return nil end
+  -- `'…'` / `'''…'''` 已解码完毕且不插值：`\1` 前缀只用于区分 token 形态。
+  if string.sub(tok, 1, 1) == PLAIN_MARK then return string.sub(tok, 2) end
   -- featag（B2）：`!` 只在块头的 featag 区里是记号；出现在**值位置**就是歧义
   -- （`a: !b` —— 字符串还是 featag？）。歧义一律报错，**开了 `bareword-string`
   -- 也不豁免**：靠特性绕过歧义等于把「猜」藏进配置里。要写字面量请加引号。
@@ -3939,7 +4061,7 @@ function Sml.load(text, base, allow_top_scalar, ext)
   end
   local src = text
   -- 预处理先于 include 展开：展开时要能看到 `@feature disable include`
-  _FEATURES = scan_features(text)
+  _FEATURES = scan_features_fixed(text)
   _LOOP_VARS = {}
   -- 旁路表路径栈每次 load 重置：上一次的残留会让新文档的路径带上旧前缀。
   _PATH = {}
@@ -3955,7 +4077,7 @@ function Sml.load(text, base, allow_top_scalar, ext)
     end
     src = expanded
   end
-  local ok, toks, lines = pcall(tokenize, src)
+  local ok, toks, lines = pcall(tokenize, src, _FEATURES[20] == true)
   _LINES = lines
   if not ok then
     -- 词法层 `fail()` 抛出的错**带码**，必须原样透出（与下面解析阶段同一个规矩）；

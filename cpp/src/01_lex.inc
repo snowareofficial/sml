@@ -1,5 +1,60 @@
 
-static std::vector<Token> tokenize(const std::string& text, std::string* err) {
+
+/* 内部特性位（与 c/sml_rs.h / Rust 第 20 位同值）；本实现不 include sml_rs.h。 */
+#ifndef SML_F_QUOTES
+#define SML_F_QUOTES (1u << 20)
+#endif
+
+// 引号族结构扫描：与 Rust `sml_lex::scan_string_at` 同判据；词法与 @feature 预扫共用。
+struct StrScan {
+    int kind;  // 0 double / 1 single / 2 tripleDouble / 3 tripleSingle
+    size_t content, ce, end;
+    bool closed, has_escapes, interpolates;
+};
+
+static StrScan scan_string_at_cpp(const std::string& text, size_t start) {
+    char q = text[start];
+    StrScan r{0, start + 1, start + 1, start + 1, false, true, true};
+    bool triple = (start + 2 < text.size()) && text[start + 1] == q && text[start + 2] == q;
+    r.kind = (q == '"') ? (triple ? 2 : 0) : (triple ? 3 : 1);
+    r.content = start + (triple ? 3 : 1);
+    r.has_escapes = (r.kind != 3);
+    r.interpolates = (r.kind == 0 || r.kind == 2);
+    size_t i = r.content;
+    while (i < text.size()) {
+        bool closes = triple
+            ? (text[i] == q && i + 2 < text.size() && text[i + 1] == q && text[i + 2] == q)
+            : (text[i] == q);
+        if (closes) {
+            r.ce = i;
+            r.end = i + (triple ? 3 : 1);
+            r.closed = true;
+            return r;
+        }
+        if (r.has_escapes && text[i] == '\\' && i + 1 < text.size()) { i += 2; continue; }
+        i++;
+    }
+    r.ce = r.end = text.size();
+    r.closed = false;
+    return r;
+}
+
+// 单引号串只认两个反斜杠转义与单引号转义；三单引号串原样。二者都不插值。
+static std::string unescape_single_cpp(const std::string& raw) {
+    std::string out;
+    for (size_t i = 0; i < raw.size(); i++) {
+        if (raw[i] == '\\' && i + 1 < raw.size() &&
+            (raw[i + 1] == '\\' || raw[i + 1] == '\'')) {
+            out.push_back(raw[i + 1]);
+            i++;
+        } else {
+            out.push_back(raw[i]);
+        }
+    }
+    return out;
+}
+
+static std::vector<Token> tokenize(const std::string& text, std::string* err, unsigned features = 0) {
     std::vector<Token> toks;
     size_t i = 0, n = text.size();
     size_t line = 1;
@@ -50,6 +105,68 @@ static std::vector<Token> tokenize(const std::string& text, std::string* err) {
                 continue;
             }
         }
+        // 引号族：结构扫描与 @feature 预扫共用 scan_string_at_cpp。
+        if (c == '"' || (c == '\'' && (features & SML_F_QUOTES))) {
+            StrScan sc = scan_string_at_cpp(text, i);
+            std::string raw = text.substr(sc.content, sc.ce - sc.content);
+            bool plain = (sc.kind == 1 || sc.kind == 3);
+            std::string val;
+            if (sc.kind == 1) {
+                val = unescape_single_cpp(raw);
+            } else if (sc.kind == 3) {
+                val = raw;
+            } else {
+                size_t j = sc.content;
+                while (j < sc.ce) {
+                    char cc = text[j];
+                    if (cc == '"') { val.push_back(cc); j++; continue; }
+                    if (cc != '\\') { val.push_back(cc); if (cc == '\n') line++; j++; continue; }
+                    if (j + 1 >= sc.ce) {
+                        if (err) *err = code_prefix(SML_E_LEX_006,
+                            "sml: 字符串中的转义符后遇到文件结束");
+                        return toks;
+                    }
+                    char e = text[j + 1];
+                    if (e == 'n') val.push_back('\n');
+                    else if (e == 't') val.push_back('\t');
+                    else if (e == 'r') val.push_back('\r');
+                    else if (e == '0') val.push_back('\0');
+                    else if (e == '\\') val.push_back('\\');
+                    else if (e == '"') val.push_back('"');
+                    else if (e == 'u') {
+                        val.push_back('\\'); val.push_back('u');
+                        j += 2;
+                        while (j < sc.ce && text[j] != '"') {
+                            char h = text[j];
+                            if (h == '}' || is_xdigit_((unsigned char)h) ||
+                                (h >= 'A' && h <= 'F') || (h >= 'a' && h <= 'f')) {
+                                val.push_back(h); j++;
+                            } else break;
+                        }
+                        continue;
+                    } else {
+                        if (err) *err = code_prefix(SML_E_LEX_004,
+                            std::string("sml: 字符串含未知转义符 \\") + e +
+                            "（仅支持 \\n \\t \\r \\0 \\\" \\\\ \\uXXXX）");
+                        return toks;
+                    }
+                    j += 2;
+                }
+            }
+            if (!sc.closed) {
+                if (sc.interpolates && !raw.empty() && raw.back() == '\\') {
+                    if (err) *err = code_prefix(SML_E_LEX_006,
+                        "sml: 字符串中的转义符后遇到文件结束");
+                } else if (err) {
+                    *err = code_prefix(SML_E_LEX_001, "sml: unterminated quoted string");
+                }
+                return toks;
+            }
+            toks.emplace_back(Token::T::Word,
+                plain ? (std::string(1, '\1') + val) : ("\"" + val + "\""), line);
+            i = sc.end;
+            continue;
+        }
         switch (c) {
             case '{': toks.emplace_back(Token::T::LBrace, "{", line); i++; continue;
             case '}': toks.emplace_back(Token::T::RBrace, "}", line); i++; continue;
@@ -74,74 +191,6 @@ static std::vector<Token> tokenize(const std::string& text, std::string* err) {
                `env.RESEND_API_KEY` 键（Rust 是 `resendApiKey: ""`）。
                删掉这一支后，下面的裸词循环会把 `$env.X` 整体读成一个词，与 Rust 同构。 */
 
-            case '"': {
-                i++;
-                std::string buf;
-                bool closed = false;
-                while (i < n) {
-                    char cc = text[i];
-                    if (cc == '"') { closed = true; i++; break; }
-                    // 转义符后**直接**遇文件结尾 ⇒ E-LEX-006（与 Rust 词法层同码）。
-                    // 语义上不是「少了结束引号」，而是「少了一个被转义的字符」。
-                    // T21 裁决（2026-11-06）：五端统一到 006。
-                    if (cc == '\\' && i + 1 >= n) {
-                        if (err) *err = code_prefix(SML_E_LEX_006,
-                            "sml: 字符串中的转义符后遇到文件结束");
-                        return toks;
-                    }
-                    if (cc == '\\' && i + 1 < n) {
-                        char e = text[i+1];
-                        if (e == 'n') buf.push_back('\n');
-                        else if (e == 't') buf.push_back('\t');
-                        else if (e == 'r') buf.push_back('\r');
-                        else if (e == '0') buf.push_back('\0');
-                        /* 接受集必须与 Rust 的严格集一致（见 sml-lex/src/lib.rs:210 的
-                           自述文案）：\n \t \r \0 \" \\ \uXXXX。
-                           此前这里还接受 C 风格的 \a \b \f \v \'，而 Rust 对它们报
-                           E-LEX-004（「未知转义」）—— 同一输入两端行为不同。按
-                           E-LEX-004 的 impls([rust cpp]) 与「严格策略」note 收窄。 */
-                        else if (e == '\\') buf.push_back('\\');
-                        else if (e == '"') buf.push_back('"');
-                        else if (e == 'u') {
-                            // \u{XXXX} or \uXXXX handled later in unescape_unicode
-                            buf.push_back('\\'); buf.push_back('u');
-                            i += 2;
-                            // copy the rest of the escape verbatim until non-hex (or closing brace)
-                            while (i < n) {
-                                char h = text[i];
-                                if (h == '}') { buf.push_back('}'); i++; break; }
-                                if (is_xdigit_( (unsigned char)h ) ||
-                                    (h>='A'&&h<='F')||(h>='a'&&h<='f')) {
-                                    buf.push_back(h); i++;
-                                } else break;
-                            }
-                            continue;
-                        }
-                        else {
-                            /* 未知转义：**报错，绝不静默保留**。
-                               codes.sml 的 E-LEX-004 明确把 cpp 列进 impls，note 是
-                               「严格策略：未知转义即失败，避免路径与正则被静默损坏」——
-                               但此处此前把 `\` 与字符双双塞回 buf 静默放行
-                               （探针实测 `k: "\z"` 返回成功、无错误，见 _w10_probe_log.txt
-                               「LEX-004 unknown escape | ok=1 | err=」）。
-                               报错后立即收手，与未闭合字符串走同一出口约定。 */
-                            if (err) *err = code_prefix(SML_E_LEX_004,
-                                std::string("sml: 字符串含未知转义符 \\") + e +
-                                "（仅支持 \\n \\t \\r \\0 \\\" \\\\ \\uXXXX）");
-                            return toks;
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    buf.push_back(cc);
-                    if (cc == '\n') line++;
-                    i++;
-                }
-                if (!closed) { if(err)*err=code_prefix(SML_E_LEX_001, "sml: unterminated quoted string"); return toks; }
-                // store quoted literal with surrounding quotes to mark as string
-                toks.emplace_back(Token::T::Word, "\"" + buf + "\"", line);
-                continue;
-            }
             default: break;
         }
 
@@ -157,6 +206,8 @@ static std::vector<Token> tokenize(const std::string& text, std::string* err) {
             if (cc == '/' && i+1 < n && (text[i+1]=='/' || text[i+1]=='*')) break;
             if (cc == '-' && i+1 < n && text[i+1]=='-') break;
             if (cc == '_' && i+1 < n && text[i+1]=='*') break;
+            // 引号族开启后 `'` 不再是裸词字符：`it's` 的落单撇号必须落到引号分支报 E-LEX-001。
+            if (cc == '\'' && (features & SML_F_QUOTES)) break;
             buf.push_back(cc);
             i++;
         }

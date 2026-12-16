@@ -259,7 +259,7 @@ static ValuePtr parse_impl(const std::string& text, std::string* err,
     st.weak_binds = weak_binds;
     st.ext = ext;
     st.features = scan_features(text);   /* 预处理算出的初始特性集 */
-    st.toks = tokenize(text, err);
+    st.toks = tokenize(text, err, st.features);
     if (err && !err->empty()) return nullptr;
     /* include 在**解析前**一次性展开完（W18）：解析器拿到的 token 流里不再有 include
        指令，也就没有「插一段 token 再对齐 st.i」这回事。include_dir 为空 = 按 sml.hpp

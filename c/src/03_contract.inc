@@ -426,7 +426,7 @@ static const char *const SML_FEATURE_NAMES[] = {
     "top-level-array", "namespace", "implicit-ns", "multi-include",
     "glob-include", "regex-include", "ext-rewrite", "when", "for",
     "typed-block", "case-insensitive", "block-name", "type.featag",
-    "lex.ident", "type.weak",
+    "lex.ident", "type.weak", "lex.quotes",
 };
 
 static int feature_index(const char *name) {
@@ -449,7 +449,33 @@ static int feature_index(const char *name) {
    （与 Rust `sml-parse/src/scan.rs` 的 `strip_features` 同一定位）。
    解析主循环仍会再处理 `@feature`（幂等：重复置同一位结果不变）。
    简化：只看行首（前导空白后）；字符串内部的 `@feature` 会被误判，属已知边界。 */
-static unsigned scan_features(const char *text) {
+/* 行首 `line` 是否落在字符串区间内（与词法共用 scan_string_at_c）。 */
+static int line_in_string(const char *text, const char *line, unsigned span_features) {
+    const char *p = text;
+    while (p < line && *p) {
+        if (*p == '#' || (*p == '-' && p[1] == '-') || (*p == '/' && p[1] == '/')) {
+            while (*p && *p != '\n') p++;
+        } else if (*p == '/' && p[1] == '*') {
+            p += 2;
+            while (*p && !(*p == '*' && p[1] == '/')) p++;
+            if (*p) p += 2;
+        } else if (*p == '_' && p[1] == '*') {
+            p += 2;
+            while (*p && !(*p == '*' && p[1] == '_')) p++;
+            if (*p) p += 2;
+        } else if (*p == '"' || (*p == '\'' && (span_features & SML_F_QUOTES))) {
+            const char *s0 = p;
+            str_scan sc = scan_string_at_c(p, span_features);
+            if (line >= s0 && line < sc.end) return 1;
+            p = sc.end > p ? sc.end : p + 1;
+        } else {
+            p++;
+        }
+    }
+    return 0;
+}
+
+static unsigned scan_features_pass(const char *text, unsigned span_features) {
     unsigned feats = SML_FEATURE_BASELINE;
     const char *p = text;
     while (*p) {
@@ -458,7 +484,8 @@ static unsigned scan_features(const char *text) {
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
         size_t i = 0;
         while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
-        if (i + 8 <= len && strncmp(line + i, "@feature", 8) == 0
+        if (!line_in_string(text, line, span_features)
+            && i + 8 <= len && strncmp(line + i, "@feature", 8) == 0
             && (i + 8 == len || line[i + 8] == ' ' || line[i + 8] == '\t')) {
             const char *q = line + i + 8;
             const char *end = line + len;
@@ -474,6 +501,7 @@ static unsigned scan_features(const char *text) {
                     while (q < end && (*q == ' ' || *q == '\t' || *q == ',')) q++;
                     if (q >= end) break;
                     while (q < end && *q != ' ' && *q != '\t' && *q != ','
+                           && *q != '\r' && *q != '\n'
                            && nlen + 1 < sizeof(name)) {
                         name[nlen++] = *q++;
                     }
@@ -488,6 +516,21 @@ static unsigned scan_features(const char *text) {
         }
         if (!nl) break;
         p = nl + 1;
+    }
+    return feats;
+}
+
+/* 与 Rust `strip_features_with` 同构：`lex.quotes` 决定串区间、区间又决定哪些
+   `@feature` 行算指令 ⇒ 迭代到不动点（最多 3 轮）。 */
+static unsigned scan_features(const char *text) {
+    unsigned span = SML_FEATURE_BASELINE;
+    unsigned feats = scan_features_pass(text, span);
+    for (int k = 0; k < 3; k++) {
+        unsigned next = (feats & SML_F_QUOTES) ? (span | SML_F_QUOTES)
+                                               : (span & ~SML_F_QUOTES);
+        if (next == span) break;
+        span = next;
+        feats = scan_features_pass(text, span);
     }
     return feats;
 }

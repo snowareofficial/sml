@@ -324,6 +324,8 @@ static ValuePtr coerce(const Token& tok,
                        unsigned features = SML_FEATURE_BASELINE) {
     if (tok.t != Token::T::Word) return Value::null();
     const std::string& t = tok.s;
+    // `lex.quotes` 的单引号族已解码且不插值；SOH 前缀只是内部 token 标记。
+    if (!t.empty() && t[0] == '\1') return Value::string(t.substr(1));
     if (!t.empty() && t[0] == '"' && t.back() == '"') {
         std::string inner = t.substr(1, t.size()-2);
         std::string ue = unescape_unicode(inner, err);

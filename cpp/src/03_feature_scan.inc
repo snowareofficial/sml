@@ -4,7 +4,7 @@ static const char* const SML_FEATURE_NAMES[] = {
     "top-level-array", "namespace", "implicit-ns", "multi-include",
     "glob-include", "regex-include", "ext-rewrite", "when", "for",
     "typed-block", "case-insensitive", "block-name", "type.featag",
-    "lex.ident", "type.weak",
+    "lex.ident", "type.weak", "lex.quotes",
 };
 static int feature_index(const std::string& name) {
     for (size_t k = 0; k < sizeof(SML_FEATURE_NAMES) / sizeof(SML_FEATURE_NAMES[0]); k++) {
@@ -37,7 +37,34 @@ static int version_lit_major(const std::string& raw) {
    必须在词法前调用（与 Rust `strip_features` 同定位）：顶层数组形态判定等
    都要看到 `@feature` 的效果。解析主循环仍会再处理（幂等）。
    简化：只看行首；字符串内部的 `@feature` 会被误判，属已知边界。 */
-static unsigned scan_features(const std::string& text) {
+/* 行首 `line` 是否在字符串区间内（与词法共用 scan_string_at_cpp）。 */
+static bool cpp_line_in_string(const std::string& text, size_t line, unsigned span) {
+    size_t i = 0;
+    while (i < line && i < text.size()) {
+        char c = text[i];
+        char c2 = (i + 1 < text.size()) ? text[i + 1] : '\0';
+        if (c == '#' || (c == '-' && c2 == '-') || (c == '/' && c2 == '/')) {
+            while (i < text.size() && text[i] != '\n') i++;
+        } else if (c == '/' && c2 == '*') {
+            i += 2;
+            while (i + 1 < text.size() && !(text[i] == '*' && text[i + 1] == '/')) i++;
+            if (i + 1 < text.size()) i += 2;
+        } else if (c == '_' && c2 == '*') {
+            i += 2;
+            while (i + 1 < text.size() && !(text[i] == '*' && text[i + 1] == '_')) i++;
+            if (i + 1 < text.size()) i += 2;
+        } else if (c == '"' || (c == '\'' && (span & SML_F_QUOTES))) {
+            StrScan sc = scan_string_at_cpp(text, i);
+            if (line >= i && line < sc.end) return true;
+            i = (sc.end > i) ? sc.end : i + 1;
+        } else {
+            i++;
+        }
+    }
+    return false;
+}
+
+static unsigned scan_features_pass(const std::string& text, unsigned span_features) {
     unsigned feats = SML_FEATURE_BASELINE;
     size_t pos = 0, n = text.size();
     while (pos < n) {
@@ -58,7 +85,8 @@ static unsigned scan_features(const std::string& text) {
             const int major = version_lit_major(lit);
             if (major >= 2) feats &= ~1u;   /* 位 0 = bareword-string */
         }
-        if (i + 8 <= end && text.compare(i, 8, "@feature") == 0
+        if (!cpp_line_in_string(text, pos, span_features)
+            && i + 8 <= end && text.compare(i, 8, "@feature") == 0
             && (i + 8 == end || text[i + 8] == ' ' || text[i + 8] == '\t')) {
             size_t q = i + 8;
             int on = -1;
@@ -70,7 +98,8 @@ static unsigned scan_features(const std::string& text) {
                     std::string name;
                     while (q < end && (text[q] == ' ' || text[q] == '\t' || text[q] == ',')) q++;
                     if (q >= end) break;
-                    while (q < end && text[q] != ' ' && text[q] != '\t' && text[q] != ',') {
+                    while (q < end && text[q] != ' ' && text[q] != '\t' && text[q] != ','
+                           && text[q] != '\r' && text[q] != '\n') {
                         name.push_back(text[q++]);
                     }
                     if (name.empty()) break;
@@ -83,6 +112,20 @@ static unsigned scan_features(const std::string& text) {
         }
         if (eol == std::string::npos) break;
         pos = eol + 1;
+    }
+    return feats;
+}
+
+/* 迭代到不动点：`lex.quotes` 决定串区间，串区间又决定哪些 `@feature` 行算指令。 */
+static unsigned scan_features(const std::string& text) {
+    unsigned span = SML_FEATURE_BASELINE;
+    unsigned feats = scan_features_pass(text, span);
+    for (int k = 0; k < 3; k++) {
+        unsigned next = (feats & SML_F_QUOTES) ? (span | SML_F_QUOTES)
+                                               : (span & ~SML_F_QUOTES);
+        if (next == span) break;
+        span = next;
+        feats = scan_features_pass(text, span);
     }
     return feats;
 }

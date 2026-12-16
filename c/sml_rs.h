@@ -130,6 +130,9 @@ typedef struct sml_value sml_value;
  * 文档里写作 `@feature enable type.weak`。目前只有 Rust 认识它；其余端在
  * 发布前那次统一同步里补上（`E-FEATURE-003` / `E-PARSE-005` 是现状，不是终态）。 */
 #define SML_F_WEAK          (1u << 19)
+/* 21st bit: single / triple quote family (`lex.quotes`). opt-in, not in any edition;
+ * 词法层门控： `'…'` / `'''…'''` / `"""…"""` 三种写法由此位开启。 */
+#define SML_F_QUOTES        (1u << 20)
 
 /* 常用组合 */
 #define SML_F_BASIC  (SML_F_BAREWORD_STR | SML_F_INCLUDE | SML_F_FRAGMENT)

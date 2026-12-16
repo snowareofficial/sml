@@ -489,10 +489,8 @@ cargo run -q -p smltools -- -i t.sml --to json
 `Tok::PlainStr` 交给 `Value` 时同形），故 `--to sml` 把 `'a'` 写成 `"a"` —— 值等价、
 书写形式**不保留**。这与数字的 `raw` 字段（A.2 的 `1e10`）不同：那个是刻意保留书写。
 
-**跨实现现状**：只有 Rust 实现。C / C++ / JS / Lua 未实现（`@feature enable lex.quotes`
-报 `E-FEATURE-003`）；conformance 用例 `85`–`89` 用 `# conformance: skip-endpoints` 显式
-跳过这四端，登记见 `tests/conformance/known_divergences.md` #21。关闭特性时四端与 Rust
-逐字同树（用例 `84_quotes_off_bareword`）。
+**跨实现现状**：五端均已实现。C / C++ / JS / Lua 的 `@feature enable lex.quotes` 与 Rust
+同语义；conformance 用例 `84`–`89` 五端 AGREE（见 `tests/conformance/known_divergences.md`）。
 
 **已知边界（未做）**：`@version` 行是否"在字符串内"仍按**基线**判据（引号族关闭）判断 ——
 `@version` 的剥离发生在"文档声明了哪些特性"之前，那时还没有 `lex.quotes` 位可依。

@@ -11,26 +11,16 @@
 | 用例 | 钉的是什么 | 端 |
 |---|---|---|
 | `84_quotes_off_bareword` | **关闭时**（默认）`'` 只是裸词字符：`a: 'x'` ⇒ `"'x'"` | 五端 AGREE（零行为变化的正证据）|
-| `85_quotes_single` | `'…'`：只认 `\\` `\'`、**不插值**、可跨行、`''` 是空串 | rust（其余 SKIP）|
-| `86_quotes_triple` | `"""…"""`（内部允许单个 `"`、会插值）/ `'''…'''`（完全原样）/ 六引号空串 | rust（其余 SKIP）|
-| `87_quotes_four_error` | `""""` = 三段串开始 + 内容首字符 `"` ⇒ **未闭合** `E-LEX-001` | rust（其余 SKIP）|
-| `88_quotes_unclosed_error` | 未闭合 `'` ⇒ `E-LEX-001`（不新造码） | rust（其余 SKIP）|
-| `89_quotes_apostrophe_error` | 开启后 `a: it's` ⇒ `E-LEX-001`（**预期副作用**，要写进使用说明）| rust（其余 SKIP）|
+| `85_quotes_single` | `'…'`：只认 `\\` `\'`、**不插值**、可跨行、`''` 是空串 | 五端 AGREE |
+| `86_quotes_triple` | `"""…"""`（内部允许单个 `"`、会插值）/ `'''…'''`（完全原样）/ 六引号空串 | 五端 AGREE |
+| `87_quotes_four_error` | `""""` = 三段串开始 + 内容首字符 `"` ⇒ **未闭合** `E-LEX-001` | 五端 AGREE |
+| `88_quotes_unclosed_error` | 未闭合 `'` ⇒ `E-LEX-001`（不新造码） | 五端 AGREE |
+| `89_quotes_apostrophe_error` | 开启后 `a: it's` ⇒ `E-LEX-001`（**预期副作用**，要写进使用说明）| 五端 AGREE |
 
-**#21 跨端：`lex.quotes` 只有 Rust 实现（已知差异，非缺陷）。**
-C / C++ / JS / Lua 未实现该特性 ⇒ `@feature enable lex.quotes` 报 `E-FEATURE-003`（未知特性名）。
-为让用例仍然可执行且**不伪造一致**，driver 新增用例级跳过协议：
+用例级跳过协议（`# conformance: skip-endpoints`）保留给真正的「某端根本没有这个特性」；
+两端都实现了但结果不同 ⇒ 必须登记到本台账，不许拿 skip 盖住。端名写错会当场报错并退出 1。
 
-```
-# conformance: skip-endpoints c, cpp, js, lua
-```
-
-被列出的端记 `skip`（表格里显式打印，另有「用例级跳过」一节逐条列出），
-其余端照常比较；`--require-all` 仍只要求**工具链**齐全，与用例级跳过无关。
-**边界**：只有「某端根本没有这个特性」才能用它；两端都实现了但结果不同 ⇒ 那必须
-登记到本台账，不许拿 skip 盖住。端名写错会当场报错并退出 1。
-
-同时收敛了一条 **Rust 端内部**判据打架（原 F-07，见文末「顺带发现」）：
+另有一条 **Rust 端内部**判据打架（原 F-07，见文末「顺带发现」）：
 `compute_string_spans` 与词法器现在共用同一个 `scan_string_at`
 （`rust/sml-lex/src/lib.rs`），`'…'` / `'''…'''` / `"""…"""` / `"…"` 的识别在「剥指令」与「正式解析」
 两趟里**完全一致**；顺带修了「注释里的引号会开启字符串区间」这处更宽的漂移。

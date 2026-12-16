@@ -47,8 +47,8 @@
 > **v5 边界（2026-11-16 定）**：`0.6.4` 之后新增的内容一律归 `5.0`；`0.6.9` 是 `0.7`（定稿）前最后一个 `0.6`。
 > 表里 17–20 行（`type.featag` / `lex.ident` / `type.weak` / `lex.quotes`）都属于这批内容，故在 `v1`–`v4`
 > 里只有 opt-in 一条路，定稿时随 `5.0` 固化（`docs/swsml/spec/version.md` §2.1）。
-> ⚠️ `lex.quotes`（2026-11-21 加入）**当前只有 Rust 实现**，其余四端 `@feature enable lex.quotes`
-> 报 `E-FEATURE-003`；语义见 `docs/swsml/spec/value-layout.md` 附录 A.6。
+> `lex.quotes` 现在**五端均已实现**：C / C++ / JS / Lua 的 `@feature enable lex.quotes`
+> 与 Rust 同语义，跨端向量 `84`–`89` 五端 AGREE；语义见 `docs/swsml/spec/value-layout.md` 附录 A.6。
 
 ## 2. 硬约束（决定了「整理」不能怎么做）
 
