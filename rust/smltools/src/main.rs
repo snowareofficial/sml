@@ -33,25 +33,25 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sml::emit::{
-    CustomOptions, EmitOptions, HtmlOptions, LatexOptions, MarkdownOptions, SlintOptions,
-    SvgOptions, XmlOptions, to_custom, to_html, to_lvgl,
-};
 use clap::Parser;
+use sml::emit::{
+    to_custom, to_html, to_lvgl, CustomOptions, EmitOptions, HtmlOptions, LatexOptions,
+    MarkdownOptions, SlintOptions, SvgOptions, XmlOptions,
+};
 // `to_sml` 不再直接调用：SML 输出走带检查的 `sml::to_sml_checked`（W16，见 emit()）
-use sml::{Edition, Map, parse, Feature, FeatureSet, Value};
+use sml::{parse, Edition, Feature, FeatureSet, Map, Value};
 // `E_INCLUDE_001/004/012` **不再由本 crate 抛出**：include 展开已统一交给库的
 // `sml::parse_file`（原先那份 CLI 自有的行级预处理已删除），这些码由 `sml-include` 带出。
 // `E_CLI_007` 只在 `--to-amberice`（feature `amberice`）分支用到；默认档允许它未使用。
 #[allow(unused_imports)]
 use sml_codes::{
     SmlError, E_CLI_001, E_CLI_002, E_CLI_003, E_CLI_004, E_CLI_005, E_CLI_006, E_CLI_007,
-    E_CLI_008,
-    E_FEATURE_004, E_INTERNAL_001, E_IO_001, E_IO_003, E_IO_004, E_IO_005, E_IO_006, E_IO_007,
-    E_MIGRATE_017, I_FEATURE_001,
+    E_CLI_008, E_FEATURE_004, E_INTERNAL_001, E_IO_001, E_IO_003, E_IO_004, E_IO_005, E_IO_006,
+    E_IO_007, E_MIGRATE_017, I_FEATURE_001,
 };
 use std::path::Path;
 
+mod check_version;
 #[cfg(feature = "highlight")]
 mod highlight;
 mod lint;
@@ -117,7 +117,9 @@ impl InputFormat {
     }
 
     fn matches_ext(&self, ext: &str) -> bool {
-        self.extensions().iter().any(|e| e.eq_ignore_ascii_case(ext))
+        self.extensions()
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(ext))
     }
 
     /// 按扩展名推断（显式 `--from` 优先于此）。
@@ -256,7 +258,11 @@ impl Format {
 
     /// 供错误提示用的格式名列表（由 [`Self::all`] + `name()` 生成，不会再漂移）。
     fn names() -> String {
-        Self::all().iter().map(|f| f.name()).collect::<Vec<_>>().join("|")
+        Self::all()
+            .iter()
+            .map(|f| f.name())
+            .collect::<Vec<_>>()
+            .join("|")
     }
 
     fn parse(s: &str) -> Option<Format> {
@@ -479,6 +485,10 @@ struct Cli {
     #[arg(long = "backup")]
     backup: bool,
 
+    /// 机械核对 workspace 版本形状与成员版本对齐（不需要输入文件）
+    #[arg(long = "check-version")]
+    check_version: bool,
+
     /// 哪些 `@名` 是**扩展指令**（逗号分隔）：`directive-name-arg` 规则靠它区分
     /// 「扩展指令的位置参数」与「片段定义」。不给 ⇒ 该规则不动作（不猜）
     #[arg(long = "migrate-directive", value_name = "NAMES")]
@@ -553,14 +563,18 @@ fn load_input(text: &str, args: &Args) -> Result<Value, SmlError> {
         // `parse_with` 会**按路径重读文件**（拿二进制当 UTF-8 读，报 "stream did not
         // contain valid UTF-8"），而且 include 在写信封时就已展开完，没有基准目录可解析。
         InputFormat::Sml => {
-            let path = if args.from_amberice { &None } else { &args.input };
+            let path = if args.from_amberice {
+                &None
+            } else {
+                &args.input
+            };
             parse_with(text, path, args.feature)
         }
         // 复用 crate 内既有实现（与 C-ABI 同款：零依赖、带深度限制与 UTF-8 修正）
         // E-MIGRATE-017：「非法 JSON」与「嵌套过深」在底层共用一个空值，故合为一码。
-        InputFormat::Json => sml::json_to_value(text).ok_or_else(|| {
-            SmlError::from_code_msg(E_MIGRATE_017)
-        }),
+        InputFormat::Json => {
+            sml::json_to_value(text).ok_or_else(|| SmlError::from_code_msg(E_MIGRATE_017))
+        }
         #[cfg(feature = "toml")]
         InputFormat::Toml => toml::parse(text).map_err(|e| e.context("TOML 解析失败：")),
         #[cfg(feature = "yaml")]
@@ -584,13 +598,16 @@ fn convert_dir(dir: &Path, args: &Args) -> Result<usize, SmlError> {
             .with_detail("目录模式下必须用 -o/--output 指定输出目录（避免污染源目录）")
     })?;
     // E-IO-003：写入文件或创建目录失败。
-    std::fs::create_dir_all(out_dir)
-        .map_err(|e| SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_dir.display())))?;
+    std::fs::create_dir_all(out_dir).map_err(|e| {
+        SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_dir.display()))
+    })?;
 
     let want = args.input_format;
     // E-IO-004：目录批量模式的入口，与单文件读取失败（E-IO-001）分开。
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| SmlError::from_code_msg(E_IO_004).with_detail(format!("{}: {e}", dir.display())))?
+        .map_err(|e| {
+            SmlError::from_code_msg(E_IO_004).with_detail(format!("{}: {e}", dir.display()))
+        })?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.is_file()
@@ -605,18 +622,25 @@ fn convert_dir(dir: &Path, args: &Args) -> Result<usize, SmlError> {
     let mut n = 0usize;
     for p in entries {
         // E-IO-001：读取失败（文档入口）。
-        let text = std::fs::read_to_string(&p)
-            .map_err(|e| SmlError::from_code_msg(E_IO_001).with_detail(format!("{}: {e}", p.display())))?;
+        let text = std::fs::read_to_string(&p).map_err(|e| {
+            SmlError::from_code_msg(E_IO_001).with_detail(format!("{}: {e}", p.display()))
+        })?;
         // 用 context 补上文件名前缀而**保留内层码**（不能 format 成 String 否则码会丢）。
-        let value = load_input(&text, args).map_err(|e| e.context(&format!("{}: ", p.display())))?;
-        let value = if args.strip { strip_value(&value) } else { value };
-        let out =
-            emit(&value, args.format, args).map_err(|e| e.context(&format!("{}: ", p.display())))?;
+        let value =
+            load_input(&text, args).map_err(|e| e.context(&format!("{}: ", p.display())))?;
+        let value = if args.strip {
+            strip_value(&value)
+        } else {
+            value
+        };
+        let out = emit(&value, args.format, args)
+            .map_err(|e| e.context(&format!("{}: ", p.display())))?;
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
         let out_path = out_dir.join(format!("{stem}.{}", args.format.name()));
         // E-IO-003：写入失败。
-        std::fs::write(&out_path, out)
-            .map_err(|e| SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_path.display())))?;
+        std::fs::write(&out_path, out).map_err(|e| {
+            SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_path.display()))
+        })?;
         eprintln!("{} -> {}", p.display(), out_path.display());
         n += 1;
     }
@@ -689,6 +713,8 @@ struct Args {
     rule: Option<String>,
     /// `--backup` ｜ write `<file>.bak` before applying
     backup: bool,
+    /// `--check-version` ｜ mechanical workspace version check
+    check_version: bool,
     /// `--migrate-directive` ｜ extension directive names for `directive-name-arg`
     migrate_directive: Option<String>,
     /// 从 `.ambr` 信封读入（二进制） ｜ read the input as a `.ambr` envelope
@@ -739,16 +765,20 @@ fn edition_arg(v: &str) -> Result<Edition, SmlError> {
     Edition::parse(v)
         .or_else(|| sml::edition_by_codename(v).map(|r| r.edition))
         .ok_or_else(|| {
-            SmlError::from_code_title(E_FEATURE_004)
-                .with_detail(format!("`{v}`（1.0..4.0，即 v1..v4；开发中还有 5.0 / camelia）"))
+            SmlError::from_code_title(E_FEATURE_004).with_detail(format!(
+                "`{v}`（1.0..4.0，即 v1..v4；开发中还有 5.0 / camelia）"
+            ))
         })
 }
 
 fn parse_args(cli: Cli) -> Result<Args, SmlError> {
     // E-CLI-002：输出格式取值未知（文案附带全部可用取值）。
     let format = Format::parse(&cli.format).ok_or_else(|| {
-        SmlError::from_code_msg(E_CLI_002)
-            .with_detail(format!("`{}`（可选：{}）", cli.format, Format::names()))
+        SmlError::from_code_msg(E_CLI_002).with_detail(format!(
+            "`{}`（可选：{}）",
+            cli.format,
+            Format::names()
+        ))
     })?;
     let input_format = resolve_input_format(cli.from.as_deref(), cli.input.as_deref())?;
     let feature = match cli.feature.as_deref() {
@@ -789,6 +819,7 @@ fn parse_args(cli: Cli) -> Result<Args, SmlError> {
         migrate: cli.migrate,
         rule: cli.rule,
         backup: cli.backup,
+        check_version: cli.check_version,
         migrate_directive: cli.migrate_directive,
         from_amberice: cli.from_amberice,
         to_amberice: cli.to_amberice,
@@ -809,8 +840,9 @@ fn parse_args(cli: Cli) -> Result<Args, SmlError> {
 fn read_input(input: &Option<PathBuf>) -> Result<String, SmlError> {
     match input {
         // E-IO-001：读取文件失败（文档入口；include 展开那条读取路径同码）。
-        Some(p) => std::fs::read_to_string(p)
-            .map_err(|e| SmlError::from_code_msg(E_IO_001).with_detail(format!("{}: {e}", p.display()))),
+        Some(p) => std::fs::read_to_string(p).map_err(|e| {
+            SmlError::from_code_msg(E_IO_001).with_detail(format!("{}: {e}", p.display()))
+        }),
         None => {
             // 没有 -i 时从 stdin 读。但 stdin 若是交互式终端（无管道/重定向），
             // read_to_string 会无限等待用户输入，表现为“卡死”。
@@ -828,12 +860,12 @@ fn read_input(input: &Option<PathBuf>) -> Result<String, SmlError> {
                 // E-IO-006：读取标准输入失败。
                 Ok(Err(e)) => Err(SmlError::from_code_msg(E_IO_006).with_detail(format!("{e}"))),
                 // E-IO-005：用法提示而非读文件失败 —— 标准输入是终端且未给输入文件时给出。
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(
-                    SmlError::from_code_msg(E_IO_005).with_detail(
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    Err(SmlError::from_code_msg(E_IO_005).with_detail(
                         "请用 `-i <file.sml>` 指定文件，或用管道 `cat x.sml | smltools`。\n\
                          运行 `smltools --help` 查看完整用法。",
-                    ),
-                ),
+                    ))
+                }
                 // E-IO-006：通道中断（码表把它与「读取失败」合为一条）。
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     Err(SmlError::from_code_msg(E_IO_006))
@@ -1081,7 +1113,8 @@ fn emit_plain(value: &Value, fmt: Format, args: &Args) -> Result<String, SmlErro
             })?;
             // E-IO-001：规则文件读取失败（与文档入口同格）。
             let rules_text = std::fs::read_to_string(rules_path).map_err(|e| {
-                SmlError::from_code_msg(E_IO_001).with_detail(format!("{}: {e}", rules_path.display()))
+                SmlError::from_code_msg(E_IO_001)
+                    .with_detail(format!("{}: {e}", rules_path.display()))
             })?;
             // E-CLI-006：规则文档本身是 SML，解析失败的内层原因是 E-LEX-* / E-PARSE-*
             // （内层文案随消息一并保留，外层码换成「规则文档解析失败」）。
@@ -1122,22 +1155,21 @@ fn write_hugo(
         dest = dest.join(sanitize_section(&args.hugo_section));
     }
     // E-IO-003：写入文件或创建目录失败。
-    std::fs::create_dir_all(&dest)
-        .map_err(|e| SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", dest.display())))?;
+    std::fs::create_dir_all(&dest).map_err(|e| {
+        SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", dest.display()))
+    })?;
     let out_path = dest.join(format!("{stem}.md"));
 
-    let title = args
-        .title
-        .clone()
-        .unwrap_or_else(|| inferred.clone());
+    let title = args.title.clone().unwrap_or_else(|| inferred.clone());
     let fm = format!(
         "---\ntitle: \"{}\"\nlayout: \"single\"\ndate: {}\n---\n\n",
         escape_front_matter(&title),
         hugo_date()
     );
     let content = format!("{fm}{body}");
-    std::fs::write(&out_path, content)
-        .map_err(|e| SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_path.display())))?;
+    std::fs::write(&out_path, content).map_err(|e| {
+        SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_path.display()))
+    })?;
     eprintln!("wrote {}", out_path.display());
     Ok(())
 }
@@ -1167,22 +1199,21 @@ fn write_zola(
         dest = dest.join(sanitize_section(&args.zola_section));
     }
     // E-IO-003：写入文件或创建目录失败。
-    std::fs::create_dir_all(&dest)
-        .map_err(|e| SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", dest.display())))?;
+    std::fs::create_dir_all(&dest).map_err(|e| {
+        SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", dest.display()))
+    })?;
     let out_path = dest.join(format!("{stem}.md"));
 
-    let title = args
-        .title
-        .clone()
-        .unwrap_or_else(|| inferred.clone());
+    let title = args.title.clone().unwrap_or_else(|| inferred.clone());
     let fm = format!(
         "+++\ntitle = \"{}\"\ndate = {}\n+++\n\n",
         escape_front_matter(&title),
         hugo_date()
     );
     let content = format!("{fm}{body}");
-    std::fs::write(&out_path, content)
-        .map_err(|e| SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_path.display())))?;
+    std::fs::write(&out_path, content).map_err(|e| {
+        SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", out_path.display()))
+    })?;
     eprintln!("wrote {}", out_path.display());
 
     // 可选：生成后调用 `zola build` 渲染静态站点。
@@ -1191,9 +1222,8 @@ fn write_zola(
         let zola = match which_zola() {
             Some(p) => p,
             None => {
-                return Err(SmlError::from_code_msg(E_IO_007).with_detail(
-                    "`--zola-build` 需要本机安装 `zola`（请先安装或加入 PATH）",
-                ))
+                return Err(SmlError::from_code_msg(E_IO_007)
+                    .with_detail("`--zola-build` 需要本机安装 `zola`（请先安装或加入 PATH）"))
             }
         };
         eprintln!("running `zola build` in {}", zola_dir.display());
@@ -1354,8 +1384,9 @@ fn dump_builtins(args: &Args) -> Result<(), SmlError> {
     let table = out.contracts.unwrap_or_default();
     let json = builtins_json(&table);
     match &args.output {
-        Some(p) => std::fs::write(p, json.as_bytes())
-            .map_err(|e| SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", p.display()))),
+        Some(p) => std::fs::write(p, json.as_bytes()).map_err(|e| {
+            SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", p.display()))
+        }),
         None => {
             print!("{json}");
             Ok(())
@@ -1397,7 +1428,10 @@ fn builtins_ty_json(t: &sml::TypeSpec) -> String {
         T::Array(inner) => format!("{{\"kind\":\"array\",\"of\":{}}}", builtins_ty_json(inner)),
         T::Enum(vals) => format!(
             "{{\"kind\":\"enum\",\"values\":[{}]}}",
-            vals.iter().map(|v| json_str(v)).collect::<Vec<_>>().join(", ")
+            vals.iter()
+                .map(|v| json_str(v))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         T::ContractRef(n) => format!("{{\"kind\":\"contract\",\"name\":{}}}", json_str(n)),
         // 模式只导名字：`Pat` 没有稳定的源串表示，导出个「编译后的模式」对编辑器没用
@@ -1408,7 +1442,10 @@ fn builtins_ty_json(t: &sml::TypeSpec) -> String {
 
 /// 一条字段规格 → JSON。
 fn builtins_field_json(name: &str, s: &sml::FieldSpec) -> String {
-    let opt_num = |v: Option<f64>| v.map(|x| x.to_string()).unwrap_or_else(|| "null".to_string());
+    let opt_num = |v: Option<f64>| {
+        v.map(|x| x.to_string())
+            .unwrap_or_else(|| "null".to_string())
+    };
     format!(
         "{{ \"name\": {}, \"ty\": {}, \"required\": {}, \"default\": {}, \"min\": {}, \"max\": {}, \
          \"from_featag\": {}, \"ext\": {}, \"ext_mods\": [{}] }}",
@@ -1463,7 +1500,11 @@ fn builtins_json(contracts: &std::collections::BTreeMap<String, sml::Contract>) 
         out.push_str(&format!("      \"strictness\": \"{strict}\",\n"));
         out.push_str(&format!(
             "      \"requires\": [{}],\n",
-            c.requires.iter().map(|r| json_str(r)).collect::<Vec<_>>().join(", ")
+            c.requires
+                .iter()
+                .map(|r| json_str(r))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
         out.push_str(&format!("      \"allow_any\": {},\n", c.allow_any));
         out.push_str(&format!("      \"strict_paths\": {},\n", c.strict_paths));
@@ -1497,9 +1538,9 @@ fn read_amberice_input(input: &Option<PathBuf>) -> Result<String, SmlError> {
         })?,
         None => {
             let mut buf = Vec::new();
-            std::io::stdin()
-                .read_to_end(&mut buf)
-                .map_err(|e| SmlError::from_code_msg(E_IO_001).with_detail(format!("stdin: {e}")))?;
+            std::io::stdin().read_to_end(&mut buf).map_err(|e| {
+                SmlError::from_code_msg(E_IO_001).with_detail(format!("stdin: {e}"))
+            })?;
             buf
         }
     };
@@ -1526,12 +1567,10 @@ fn load_redact_rules(path: &std::path::Path) -> Result<sml::RedactRules, SmlErro
         SmlError::from_code_msg(E_IO_001).with_detail(format!("读 {} 失败：{e}", path.display()))
     })?;
     let v = sml::parse_ordered(&text).map_err(|e| {
-        SmlError::from_code_msg(E_CLI_003)
-            .with_detail(format!("脱敏规则 {}: {e}", path.display()))
+        SmlError::from_code_msg(E_CLI_003).with_detail(format!("脱敏规则 {}: {e}", path.display()))
     })?;
     sml::RedactRules::from_value(&v).map_err(|e| {
-        SmlError::from_code_msg(E_CLI_003)
-            .with_detail(format!("脱敏规则 {}: {e}", path.display()))
+        SmlError::from_code_msg(E_CLI_003).with_detail(format!("脱敏规则 {}: {e}", path.display()))
     })
 }
 
@@ -1539,8 +1578,9 @@ fn load_redact_rules(path: &std::path::Path) -> Result<sml::RedactRules, SmlErro
 #[cfg(feature = "amberice")]
 fn check_redact_mode(file: &std::path::Path, args: &Args) -> Result<u8, SmlError> {
     let Some(rules_path) = &args.redact_rules else {
-        return Err(SmlError::from_code_msg(E_CLI_003)
-            .with_detail("--check-redact 需要 --redact-rules"));
+        return Err(
+            SmlError::from_code_msg(E_CLI_003).with_detail("--check-redact 需要 --redact-rules")
+        );
     };
     let bytes = std::fs::read(file).map_err(|e| {
         SmlError::from_code_msg(E_IO_001).with_detail(format!("读 {} 失败：{e}", file.display()))
@@ -1550,8 +1590,7 @@ fn check_redact_mode(file: &std::path::Path, args: &Args) -> Result<u8, SmlError
     })?;
     let rules = load_redact_rules(rules_path)?;
     let bad = rules.check(&v).map_err(|e| {
-        SmlError::from_code_msg(E_CLI_003)
-            .with_detail(format!("{}: {e}", rules_path.display()))
+        SmlError::from_code_msg(E_CLI_003).with_detail(format!("{}: {e}", rules_path.display()))
     })?;
     if bad.is_empty() {
         eprintln!(
@@ -1618,24 +1657,20 @@ fn ingest_mode(file: &std::path::Path, args: &Args) -> Result<u8, SmlError> {
     }
 
     let mut ing = sml::Ingestor::open(file, opts).map_err(|e| {
-        SmlError::from_code_msg(E_CLI_007)
-            .with_detail(format!("{}: {e}", file.display()))
+        SmlError::from_code_msg(E_CLI_007).with_detail(format!("{}: {e}", file.display()))
     })?;
     let mut frames = 0usize;
     for (i, chunk) in chunks.iter().enumerate() {
         let v = sml::parse_ordered(chunk).map_err(|e| {
-            SmlError::from_code_msg(E_CLI_003)
-                .with_detail(format!("第 {} 帧: {e}", i + 1))
+            SmlError::from_code_msg(E_CLI_003).with_detail(format!("第 {} 帧: {e}", i + 1))
         })?;
         ing.push(v).map_err(|e| {
-            SmlError::from_code_msg(E_CLI_007)
-                .with_detail(format!("第 {} 帧: {e}", i + 1))
+            SmlError::from_code_msg(E_CLI_007).with_detail(format!("第 {} 帧: {e}", i + 1))
         })?;
         frames += 1;
     }
     let c = ing.commit().map_err(|e| {
-        SmlError::from_code_msg(E_CLI_007)
-            .with_detail(format!("{}: {e}", file.display()))
+        SmlError::from_code_msg(E_CLI_007).with_detail(format!("{}: {e}", file.display()))
     })?;
     eprintln!(
         "{}: {} 帧 → {} 层（{} B）",
@@ -1818,7 +1853,10 @@ fn profile_search_roots(
     } else if let Some(v) = std::env::var_os("HOME") {
         out.push((
             "user",
-            PathBuf::from(v).join(".config").join("sml").join("profiles"),
+            PathBuf::from(v)
+                .join(".config")
+                .join("sml")
+                .join("profiles"),
         ));
     }
 
@@ -1832,7 +1870,6 @@ fn profile_search_roots(
     }
     out
 }
-
 
 // ---------------------------------------------------------------------------
 // `--profiles-*`：`.smlex` profile 的查询 / 安装 / 卸载
@@ -1888,7 +1925,9 @@ fn profiles_scope_dir(scope: &str) -> Result<PathBuf, String> {
 fn smlex_name(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
     let v = sml::parse(text).ok()?;
-    v.get("name").and_then(|x| x.as_str()).map(|s| s.to_string())
+    v.get("name")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
 }
 
 /// 解析 64 字符十六进制公钥。
@@ -1922,7 +1961,10 @@ fn verify_package(args: &Args, bytes: &[u8]) -> Result<(), ()> {
             return match amberice::sign::verify_with(bytes, algo, false) {
                 // `layers == 0` 表示**根本没有签名层**，不能当成“验过了”。
                 Ok(r) if r.ok && r.layers > 0 => {
-                    println!("  验签 有签名层且内容完整（{} 层；未给 --profiles-trust，锚点未确认）", r.layers);
+                    println!(
+                        "  验签 有签名层且内容完整（{} 层；未给 --profiles-trust，锚点未确认）",
+                        r.layers
+                    );
                     Ok(())
                 }
                 Ok(r) => {
@@ -1938,14 +1980,14 @@ fn verify_package(args: &Args, bytes: &[u8]) -> Result<(), ()> {
                     println!("  验签 {detail} —— 继续安装，但请自行确认来源");
                     Ok(())
                 }
-            Err(e) => {
-                if args.profiles_require_signature {
-                    eprintln!("smltools: 包没有可用的签名层：{e}");
-                    return Err(());
+                Err(e) => {
+                    if args.profiles_require_signature {
+                        eprintln!("smltools: 包没有可用的签名层：{e}");
+                        return Err(());
+                    }
+                    println!("  验签 无签名层（{e}）—— 继续安装，但请自行确认来源");
+                    Ok(())
                 }
-                println!("  验签 无签名层（{e}）—— 继续安装，但请自行确认来源");
-                Ok(())
-            }
             };
         }
     };
@@ -2117,10 +2159,7 @@ fn profiles_install(args: &Args, src: &std::path::Path) -> ExitCode {
             return ExitCode::from(2);
         }
     } else {
-        eprintln!(
-            "smltools: 安装源只能是目录或 `.ambr` 包：{}",
-            src.display()
-        );
+        eprintln!("smltools: 安装源只能是目录或 `.ambr` 包：{}", src.display());
         return ExitCode::from(2);
     };
 
@@ -2177,7 +2216,9 @@ fn profiles_install(args: &Args, src: &std::path::Path) -> ExitCode {
         "[profiles] 安装 {ok} 个，跳过 {skipped} 个 → {}",
         dir.display()
     );
-    println!("（签名结论见上：默认只提示；`--profiles-require-signature` 或 `--profiles-trust` 可强制）");
+    println!(
+        "（签名结论见上：默认只提示；`--profiles-require-signature` 或 `--profiles-trust` 可强制）"
+    );
     if skipped > 0 {
         ExitCode::from(1)
     } else {
@@ -2210,6 +2251,60 @@ fn profiles_remove(args: &Args, name: &str) -> ExitCode {
     }
 }
 
+/// `--migrate --json` 的唯一输出：mode + hits（规则 id / 行号 / 前后）+ 计数。
+fn render_migrate_json(
+    mode: &str,
+    hits: &[migrate::Hit],
+    notes: &[String],
+    changed: Option<usize>,
+) -> String {
+    let mut out = format!("{{\"mode\":{},\"hits\":[", json_str(mode));
+    for (i, h) in hits.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"line\":{},\"rule\":{},\"before\":{},\"after\":{}}}",
+            h.line,
+            json_str(h.rule),
+            json_str(&h.before),
+            json_str(&h.after)
+        ));
+    }
+    out.push_str("],\"summary\":{");
+    out.push_str(&format!(
+        "\"hits\":{},\"notes\":{}",
+        hits.len(),
+        notes.len()
+    ));
+    if let Some(n) = changed {
+        out.push_str(&format!(",\"changed\":{n}"));
+    }
+    out.push_str("}}");
+    out
+}
+
+/// `--migrate rules --json`：规则表也走同一契约（hits 为空 + rules 清单）。
+fn render_rules_json() -> String {
+    let mut out = String::from("{\"mode\":\"rules\",\"hits\":[],\"rules\":[");
+    for (i, r) in migrate::RULES.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"id\":{},\"applies\":{},\"desc\":{}}}",
+            json_str(r.id),
+            json_str(r.applies),
+            json_str(r.desc)
+        ));
+    }
+    out.push_str(&format!(
+        "],\"summary\":{{\"rules\":{}}}}}",
+        migrate::RULES.len()
+    ));
+    out
+}
+
 /// `--migrate <scan|apply|rules>` 的实现（规则在 [`migrate::RULES`]）。
 ///
 /// 三条纪律（`docs/swsml/spec/version.md` §4.5）：
@@ -2228,9 +2323,8 @@ fn migrate_mode(args: &Args, text: &str) -> Result<u8, SmlError> {
         for id in sel {
             if !migrate::RULES.iter().any(|r| r.id == id) {
                 // 取值非法 ⇒ E-CLI-008（与 clap 的用法错误同码），别让人以为规则跑过了。
-                return Err(SmlError::from_code_title(E_CLI_008).with_detail(format!(
-                    "未知迁移规则 `{id}`（`--migrate rules` 列出全部）"
-                )));
+                return Err(SmlError::from_code_title(E_CLI_008)
+                    .with_detail(format!("未知迁移规则 `{id}`（`--migrate rules` 列出全部）")));
             }
         }
     }
@@ -2255,7 +2349,10 @@ fn migrate_mode(args: &Args, text: &str) -> Result<u8, SmlError> {
              纯文本扫描分不清扩展指令与片段定义",
         ));
     }
-    let opts = migrate::Opts { only: only.as_deref(), directives: &directives };
+    let opts = migrate::Opts {
+        only: only.as_deref(),
+        directives: &directives,
+    };
     let who = args
         .input
         .as_ref()
@@ -2267,6 +2364,13 @@ fn migrate_mode(args: &Args, text: &str) -> Result<u8, SmlError> {
     }
     match mode {
         "scan" => {
+            if args.json {
+                println!(
+                    "{}",
+                    render_migrate_json("scan", &report.hits, &report.notes, None)
+                );
+                return Ok(if report.hits.is_empty() { 0 } else { 1 });
+            }
             for h in &report.hits {
                 println!(
                     "{who}:{}: [{}] {} => {}",
@@ -2292,7 +2396,14 @@ fn migrate_mode(args: &Args, text: &str) -> Result<u8, SmlError> {
                     .with_detail("`--migrate apply` 需要 `-i <文件>`：写回不能凭空造路径"));
             };
             if report.hits.is_empty() {
-                eprintln!("smltools: 没有可迁移的写法");
+                if args.json {
+                    println!(
+                        "{}",
+                        render_migrate_json("apply", &report.hits, &report.notes, Some(0))
+                    );
+                } else {
+                    eprintln!("smltools: 没有可迁移的写法");
+                }
                 return Ok(0);
             }
             let (out, n) = migrate::apply_text(text, &opts);
@@ -2304,7 +2415,14 @@ fn migrate_mode(args: &Args, text: &str) -> Result<u8, SmlError> {
             }
             std::fs::write(path, out)
                 .map_err(|e| SmlError::from_code_title(E_IO_001).with_detail(e.to_string()))?;
-            eprintln!("smltools: 已改写 {n} 处（{}）", path.display());
+            if args.json {
+                println!(
+                    "{}",
+                    render_migrate_json("apply", &report.hits, &report.notes, Some(n))
+                );
+            } else {
+                eprintln!("smltools: 已改写 {n} 处（{}）", path.display());
+            }
             Ok(0)
         }
         _ => unreachable!("clap 的 value_parser 只放行 scan / apply / rules"),
@@ -2341,9 +2459,9 @@ fn warn_missing_profiles(args: &Args, text: &str) {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "<stdin>".to_string());
     for wd in &out.weak_docs {
-        let found = roots.iter().any(|(_, dir)| {
-            dir.join(format!("{}.smlex", wd.name)).is_file()
-        });
+        let found = roots
+            .iter()
+            .any(|(_, dir)| dir.join(format!("{}.smlex", wd.name)).is_file());
         if !found {
             eprintln!(
                 "{who}: warning: 未找到 profile `{}`（项目 / 用户 / 系统三处都没命中）[{}]",
@@ -2509,6 +2627,29 @@ fn real_main() -> ExitCode {
         }
     };
 
+    // `--check-version`：不需要输入文件，先于读输入与其余互斥校验短路。
+    if args.check_version {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        return match check_version::check(&cwd) {
+            check_version::Outcome::Ok(v) => {
+                println!("version check: OK ({v})");
+                ExitCode::SUCCESS
+            }
+            check_version::Outcome::Problems(lines) => {
+                for line in lines {
+                    eprintln!("smltools: {line}");
+                }
+                ExitCode::from(1)
+            }
+            check_version::Outcome::NoWorkspace => {
+                eprintln!(
+                    "smltools: 找不到含 [workspace] 的 Cargo.toml（从当前目录向上最多 3 层） [{E_CLI_003}]"
+                );
+                ExitCode::from(1)
+            }
+        };
+    }
+
     // 独立模式：脱敏检查 / 批量追加（D53）。两者都不走「文本进、文本出」管线。
     if args.check_redact.is_some() && args.ingest.is_some() {
         eprintln!(
@@ -2518,10 +2659,7 @@ fn real_main() -> ExitCode {
         return ExitCode::from(2);
     }
     if (args.check_redact.is_some() || args.ingest.is_some())
-        && (args.to_amberice
-            || args.from_amberice
-            || args.input.is_some()
-            || args.output.is_some())
+        && (args.to_amberice || args.from_amberice || args.input.is_some() || args.output.is_some())
     {
         eprintln!(
             "smltools: --check-redact / --ingest 不与 -i / -o / --to-amberice / --from-amberice 组合 [{}]",
@@ -2556,7 +2694,8 @@ fn real_main() -> ExitCode {
         return ExitCode::from(2);
     }
     if args.hugo.is_some() && args.zola.is_some() {
-        let e = SmlError::from_code_title(E_CLI_003).with_detail("--hugo 与 --zola 互斥，请只选其一");
+        let e =
+            SmlError::from_code_title(E_CLI_003).with_detail("--hugo 与 --zola 互斥，请只选其一");
         eprintln!("smltools: {e}");
         return ExitCode::from(2);
     }
@@ -2663,14 +2802,22 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2); // clap 的 value_parser 已挡；这里只兜底
         }
         if mode == "rules" {
+            if args.json {
+                println!("{}", render_rules_json());
+                return ExitCode::SUCCESS;
+            }
             println!("{:<22} {:<26} 说明", "id", "适用版本集");
             for r in migrate::RULES {
                 println!("{:<22} {:<26} {}", r.id, r.applies, r.desc);
             }
             return ExitCode::SUCCESS;
         }
-        if args.output.is_some() || args.lint || args.hugo.is_some() || args.zola.is_some()
-            || args.to_amberice || args.from_amberice
+        if args.output.is_some()
+            || args.lint
+            || args.hugo.is_some()
+            || args.zola.is_some()
+            || args.to_amberice
+            || args.from_amberice
         {
             eprintln!(
                 "smltools: --migrate 与 -o / --lint / --hugo / --zola / --to-amberice / --from-amberice 互斥 [{}]",
@@ -2684,6 +2831,15 @@ fn real_main() -> ExitCode {
     {
         eprintln!(
             "smltools: --rule / --backup / --migrate-directive 只与 --migrate 一起用 [{}]",
+            E_CLI_003
+        );
+        return ExitCode::from(2);
+    }
+    // `--json` 原本服务 `--infer-contract`；V13 复用同一 flag 给 --migrate，
+    // 两种既有合法组合都放行，其余裸用才是用法错误。
+    if args.json && args.migrate.is_none() && !args.infer_contract {
+        eprintln!(
+            "smltools: --json 只与 --migrate / --infer-contract 一起用 [{}]",
             E_CLI_003
         );
         return ExitCode::from(2);
@@ -2744,7 +2900,11 @@ fn real_main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let value = if args.strip { strip_value(&value) } else { value };
+    let value = if args.strip {
+        strip_value(&value)
+    } else {
+        value
+    };
 
     // `@weakdoc` 找不到 profile：**只告警、不改退出码、不改主树**（`W-CLI-001`）。
     // 放在 strip 之后、各 emit 分支之前：转换产物不受影响，stderr 只多一行提示。
@@ -2803,13 +2963,15 @@ fn real_main() -> ExitCode {
             let p = out_dir.join(&it.path);
             if let Some(parent) = p.parent() {
                 if let Err(e) = std::fs::create_dir_all(parent) {
-                    let e = SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", parent.display()));
+                    let e = SmlError::from_code_msg(E_IO_003)
+                        .with_detail(format!("{}: {e}", parent.display()));
                     eprintln!("smltools: {e}");
                     return ExitCode::from(2);
                 }
             }
             if let Err(e) = std::fs::write(&p, &it.content) {
-                let e = SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", p.display()));
+                let e =
+                    SmlError::from_code_msg(E_IO_003).with_detail(format!("{}: {e}", p.display()));
                 eprintln!("smltools: {e}");
                 return ExitCode::from(2);
             }
@@ -2858,11 +3020,7 @@ fn real_main() -> ExitCode {
                 }
                 Err(e) => {
                     // E-IO-003：写入文件失败。
-                    eprintln!(
-                        "smltools: write {}: {e} [{}]",
-                        p.display(),
-                        E_IO_003
-                    );
+                    eprintln!("smltools: write {}: {e} [{}]", p.display(), E_IO_003);
                     ExitCode::from(2)
                 }
             },
@@ -2929,7 +3087,10 @@ mod tests {
     fn feature_arg_rejects_nonsense_with_004() {
         let e = edition_arg("nope").unwrap_err();
         assert_eq!(e.code(), sml_codes::E_FEATURE_004);
-        assert!(format!("{e}").contains("camelia"), "文案应提示开发中的版本集：{e}");
+        assert!(
+            format!("{e}").contains("camelia"),
+            "文案应提示开发中的版本集：{e}"
+        );
     }
 
     /// 这组用例喂的是**真实的上游错误**（直接调用 `sml::emit::*` 让它自己报错），
@@ -2951,7 +3112,10 @@ mod tests {
             .expect("规则文档应可解析");
         let opt = CustomOptions::from_generator(&rules).expect("规则文档应合法");
         let mut m = Map::new();
-        m.insert("big".to_string(), Value::Array(vec![Value::Int(1); 100_001]));
+        m.insert(
+            "big".to_string(),
+            Value::Array(vec![Value::Int(1); 100_001]),
+        );
         let e = sml::emit::to_custom(&Value::Object(m), &opt).unwrap_err();
         assert_eq!(e.code(), sml_codes::E_LIMIT_006);
     }
@@ -2980,9 +3144,9 @@ mod tests {
     #[test]
     fn custom_rules_doc_error_carries_ext_006_from_upstream() {
         for src in [
-            "norules: 1\n",                          // 缺 rules
-            "rules: []\n",                           // rules 为空
-            "rules: [ { match: \"x\" } ]\n",         // 某条规则缺 template
+            "norules: 1\n",                  // 缺 rules
+            "rules: []\n",                   // rules 为空
+            "rules: [ { match: \"x\" } ]\n", // 某条规则缺 template
         ] {
             let gen = sml::parse(src).expect("文档应可解析");
             let e = CustomOptions::from_generator(&gen).unwrap_err();

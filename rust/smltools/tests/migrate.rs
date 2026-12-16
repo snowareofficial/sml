@@ -75,7 +75,11 @@ fn apply_is_idempotent() {
     let (_, stderr2, code2) = run(&["-i", doc.to_str().unwrap(), "--migrate", "apply"]);
     assert_eq!(code2, 0);
     assert!(stderr2.contains("没有可迁移的写法"), "{stderr2}");
-    assert_eq!(std::fs::read_to_string(&doc).unwrap(), after, "apply 必须幂等");
+    assert_eq!(
+        std::fs::read_to_string(&doc).unwrap(),
+        after,
+        "apply 必须幂等"
+    );
 
     // 再 scan：0 命中 ⇒ 退出码 0
     let (stdout, _, code3) = run(&["-i", doc.to_str().unwrap(), "--migrate", "scan"]);
@@ -144,8 +148,14 @@ fn removed_edition_rule_id_is_selectable() {
         "--rule",
         "v50-version",
     ]);
-    assert_eq!(code, 0, "预留规则应被接受（无 Removed 代号 ⇒ 0 命中）：{stderr}");
-    assert!(!stdout.contains("version-literal"), "单跑不应带出别的规则：{stdout}");
+    assert_eq!(
+        code, 0,
+        "预留规则应被接受（无 Removed 代号 ⇒ 0 命中）：{stderr}"
+    );
+    assert!(
+        !stdout.contains("version-literal"),
+        "单跑不应带出别的规则：{stdout}"
+    );
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), SRC, "scan 不写文件");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -240,7 +250,92 @@ fn backup_writes_a_bak_file() {
     assert_eq!(code, 0, "{stderr}");
     let bak = PathBuf::from(format!("{}.bak", doc.display()));
     assert!(bak.is_file(), "--backup 应写 .bak：{stderr}");
-    assert_eq!(std::fs::read_to_string(&bak).unwrap(), "@version v1\nk: 1\n");
-    assert_eq!(std::fs::read_to_string(&doc).unwrap(), "@version 10\nk: 1\n");
+    assert_eq!(
+        std::fs::read_to_string(&bak).unwrap(),
+        "@version v1\nk: 1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&doc).unwrap(),
+        "@version 10\nk: 1\n"
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- V13：`--migrate --json`（stdout 只有一份 JSON，字段在此钉住） ----
+
+fn assert_json_shape(s: &str) {
+    let s = s.trim();
+    assert!(s.starts_with('{') && s.ends_with('}'), "JSON 外壳：{s}");
+    let mut in_str = false;
+    let mut esc = false;
+    let mut quotes = 0;
+    for c in s.chars() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if c == '\\' {
+            esc = true;
+            continue;
+        }
+        if c == '"' {
+            in_str = !in_str;
+            quotes += 1;
+        }
+    }
+    assert!(!in_str && quotes % 2 == 0, "引号未成对：{s}");
+}
+
+#[test]
+fn scan_json_is_single_valid_document() {
+    let dir = tmp("scan_json");
+    let doc = dir.join("a.sml");
+    write(&doc, SRC);
+    let (stdout, _, code) = run(&["-i", doc.to_str().unwrap(), "--migrate", "scan", "--json"]);
+    assert_eq!(code, 1, "scan 有命中仍须 exit 1：{stdout}");
+    assert_json_shape(&stdout);
+    assert!(stdout.contains("\"mode\":\"scan\""), "{stdout}");
+    assert!(stdout.contains("\"line\":1"), "{stdout}");
+    assert!(stdout.contains("\"rule\":\"version-literal\""), "{stdout}");
+    assert!(stdout.contains("\"before\":\"@version v3\""), "{stdout}");
+    assert!(stdout.contains("\"after\":\"@version 30\""), "{stdout}");
+    assert!(
+        stdout.contains("\"summary\":{\"hits\":2,\"notes\":0}"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rules_json_lists_registry() {
+    let (stdout, stderr, code) = run(&["--migrate", "rules", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_json_shape(&stdout);
+    assert!(stdout.contains("\"mode\":\"rules\""), "{stdout}");
+    assert!(stdout.contains("\"id\":\"version-literal\""), "{stdout}");
+    assert!(stdout.contains("\"summary\":{\"rules\":4}"), "{stdout}");
+}
+
+#[test]
+fn apply_json_reports_changed_count() {
+    let dir = tmp("apply_json");
+    let doc = dir.join("a.sml");
+    write(&doc, SRC);
+    let (stdout, stderr, code) =
+        run(&["-i", doc.to_str().unwrap(), "--migrate", "apply", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_json_shape(&stdout);
+    assert!(stdout.contains("\"mode\":\"apply\""), "{stdout}");
+    assert!(stdout.contains("\"changed\":2"), "{stdout}");
+    assert!(std::fs::read_to_string(&doc)
+        .unwrap()
+        .contains("@version 30"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn json_without_migrate_is_cli_error() {
+    let (_, stderr, code) = run(&["--json"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("E-CLI-003"), "{stderr}");
 }

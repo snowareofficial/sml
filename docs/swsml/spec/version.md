@@ -231,7 +231,7 @@ smltools -i a.sml --migrate apply --rule v50-version,b2-symbol-modifier   # 只�
 | V10 | 兼容模块在哪层 | **所有 `parse*` 共用 `resolve_edition()`** + cargo feature `compat-check`（默认开）。单一判据点；检查在「读到 `@version` 之后、求特性集之前」；关掉时必须明文声明「无兼容检查」（防静默降级）。<br>**增补（2026-11-04）**：发布版实现遇 `dev` 版本集 ⇒ **warning 而非硬错**（§1.5）；channel 由包版本后缀推导 |
 | V11 | CLI 形态 | **`--migrate <scan\|apply\|rules>`**（贴合现有扁平 flag，不引入子命令） |
 | V12 | apply 是否备份 | **默认不备份**（靠 VCS），另给可选 `--backup` |
-| V13 | scan 输出机器可读 | **文本 + `--json`**（CI 要判「有几处待迁移」） |
+| V13 | scan 输出机器可读 | **文本 + `--json`**（CI 要判「有几处待迁移」）；**已落**：`mode` / `hits` / `summary` |
 
 ## 6. 与 `docs/swsml/spec/v5.md` 的关系
 
@@ -250,4 +250,5 @@ smltools -i a.sml --migrate apply --rule v50-version,b2-symbol-modifier   # 只�
 | `5.0` 族未启用 ⇒ `E-FEATURE-004` | ✅ 五端 | 同上 `58` / `59`；文案说明「5.0 仍为 Dev」 |
 | `Removed` 三态 + 专用码（§1.3 / V7） | 🟡 机制已备、未激活 | `EditionStatus::{Dev,Supported,Removed}` + `E-FEATURE-010` + `resolve_edition` 分支均已在位；`Version::is_removed()` 查表；登记表中**故意没有 Removed 行**（等首次真实破坏性移除才加，V7），故 010 暂不可达 |
 | 兼容检查模块 + `dev` 标记强制（V9 / V10） | 🟡 | 单一判据点 = `rust/sml-parse/src/scan.rs::resolve_edition()`（`@version` 与 `@feature base` 共用）；Rust 侧 `@version 50` 缺 `dev` 已报错；release channel 的 warning（§1.5）仍未接 `smltools`（`parse()` 无诊断，须走带 warning 入口） |
-| 迁移工具 `--migrate scan\|apply\|rules`（§4.5） | 🟡 **机制 + 4 条规则（2026-11-17）** | `rust/smltools/src/migrate.rs`：三档模式 + `--rule` 单跑 + `--backup`，默认 scan 不写文件、有命中退出码 1；**幂等**由 `tests/migrate.rs` 与模块单测钉住。规则：`version-literal` / `feature-base-literal`（字面量规范化）、`directive-name-arg`（位置参数 → `name:`，**必须**配 `--migrate-directive` 白名单）、`v50-version`（`E-FEATURE-010` 文案点名的预留规则：当前无 Removed 代号，只登记 id、无改写）。仍欠：其余语法废弃项各配一条规则（出现一条登记一条，不预造）；V13 的 `--json` 机器可读输出未做 |
+| 迁移工具 `--migrate scan\|apply\|rules`（§4.5） | 🟡 **机制 + 4 条规则（2026-11-17）** | `rust/smltools/src/migrate.rs`：三档模式 + `--rule` 单跑 + `--backup`，默认 scan 不写文件、有命中退出码 1；**幂等**由 `tests/migrate.rs` 与模块单测钉住。规则：`version-literal` / `feature-base-literal`（字面量规范化）、`directive-name-arg`（位置参数 → `name:`，**必须**配 `--migrate-directive` 白名单）、`v50-version`（`E-FEATURE-010` 文案点名的预留规则：当前无 Removed 代号，只登记 id、无改写）。V13 的 `--json` 已落（stdout 只有一份 JSON：`mode` / `hits` / `summary`，scan 有命中仍 exit 1；`--json` 与既有 `--infer-contract --json` 复用同一 flag）。仍欠：其余语法废弃项各配一条规则（出现一条登记一条，不预造） |
+| `--check-version` 最小机械检查（I-16） | ✅ 已落（最小口径） | `rust/smltools/src/check_version.rs` + `tests/check_version.rs`：向上最多 3 层找 `[workspace]`；版本形状 `X.Y.Z` / `X.Y.Z-(dev\|alpha\|beta\|rc).N`；`publish = false` 跳过，其余成员须 `version.workspace = true` 或等于 workspace 版本。全过打印 `version check: OK (<version>)`；违规逐行报、exit 1；找不到 workspace 报 `E-CLI-003`。**只核对版本，不做任何门槛判定** |
