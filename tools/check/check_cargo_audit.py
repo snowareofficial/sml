@@ -161,7 +161,7 @@ def main():
         nwarn = sum(len(items) for items in warns.values() if isinstance(items, list))
         print("  %s %-46s %3d 依赖  漏洞 %d  警告 %d" % ("OK   " if v == 0 else "VULN ", rel, n, v, nwarn))
         for item in data.get("vulnerabilities", {}).get("list", []):
-            adv, pkg = item.get("advisory", {}), item.get("package", {})
+            adv, pkg = item.get("advisory") or {}, item.get("package") or {}
             print("          %s %s  %s  %s" % (pkg.get("name"), pkg.get("version"), adv.get("id"), adv.get("title")))
             if adv.get("patched_versions"):
                 print("          修复：>= %s" % ", ".join(adv["patched_versions"]))
@@ -170,9 +170,9 @@ def main():
             if not isinstance(items, list):
                 continue
             for item in items:
-                adv, pkg = item.get("advisory", {}), item.get("package", {})
+                adv, pkg = item.get("advisory") or {}, item.get("package") or {}
                 print("          [%s] %s %s  %s  %s" % (kind, pkg.get("name"), pkg.get("version"),
-                                                       adv.get("id"), adv.get("title")))
+                                                       adv.get("id") or "-", adv.get("title") or "yanked/无 advisory"))
                 warned.append((rel, kind, adv.get("id"), pkg.get("name")))
 
     for lock in locks:
