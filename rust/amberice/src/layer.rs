@@ -102,6 +102,16 @@ pub struct SigEntry {
     pub bytes: Vec<u8>,
 }
 
+/// One PQC public key bound to a layer (§20 `0x60` ML-DSA-65).
+/// 层上的一条后量子公钥（§20 的 0x60 ML-DSA-65）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PqcPublicKey {
+    /// §20 algorithm id; only `0x60` is recognised. ｜ 算法编号；当前只认 0x60。
+    pub algo: u8,
+    /// Raw public key bytes (1952 B for ML-DSA-65). ｜ 公钥原始字节（ML-DSA-65 为 1952 B）。
+    pub bytes: Vec<u8>,
+}
+
 /// Authorisation to change the signing key (D16: 转授权链).
 /// 换钥授权（D16 的转授权链）。
 ///
@@ -126,8 +136,11 @@ pub struct Layer {
     /// `H(previous layer's canonical bytes)`; all zeros for the first layer
     /// 上一层的哈希；首层为全 0。
     pub prev_hash: [u8; 32],
-    /// Author's Ed25519 public key (32 B) ｜ 作者公钥。
+    /// Author's Ed25519 public key (32 B) ｜ 作者的 Ed25519 公钥。
     pub author: [u8; 32],
+    /// Optional PQC public keys; empty for Ed25519-only layers, which then write no field at all.
+    /// 可选后量子公钥；Ed25519-only 层为空，值形态里根本不出现该字段。
+    pub author_pqc: Vec<PqcPublicKey>,
     /// `H(all bytes before the first layer record)` — binds the **base document** into the
     /// signed content (§21.1b E, 用户 2026-11-05 裁决「甲」).
     /// 「第一条层记录之前的全部字节」的摘要 —— 把**基文档**绑进签名范围。
@@ -147,16 +160,12 @@ pub struct Layer {
 impl Layer {
     /// A fresh, unsigned layer pointing at `prev_hash`.
     /// 新建一个未签名、指向 `prev_hash` 的层。
-    pub fn new(
-        index: u32,
-        prev_hash: [u8; 32],
-        author: [u8; 32],
-        base_hash: [u8; 32],
-    ) -> Layer {
+    pub fn new(index: u32, prev_hash: [u8; 32], author: [u8; 32], base_hash: [u8; 32]) -> Layer {
         Layer {
             index,
             prev_hash,
             author,
+            author_pqc: Vec::new(),
             base_hash,
             patch: None,
             delegation: None,
@@ -172,6 +181,19 @@ impl Layer {
         m.insert("prev_hash".to_string(), Value::Str(hex(&self.prev_hash)));
         m.insert("author".to_string(), Value::Str(hex(&self.author)));
         m.insert("base_hash".to_string(), Value::Str(hex(&self.base_hash)));
+        if !self.author_pqc.is_empty() {
+            let keys: Vec<Value> = self
+                .author_pqc
+                .iter()
+                .map(|k| {
+                    let mut km = Map::ordered();
+                    km.insert("algo".to_string(), Value::Int(k.algo as i64));
+                    km.insert("bytes".to_string(), Value::Str(hex_slice(&k.bytes)));
+                    Value::Object(km)
+                })
+                .collect();
+            m.insert("author_pqc".to_string(), Value::Array(keys));
+        }
         if let Some(p) = &self.patch {
             m.insert("patch".to_string(), p.clone());
         }
@@ -225,6 +247,30 @@ impl Layer {
         // 缺 base_hash 一律当**不合规**（不静默降级成旧格式）：本项目 publish=false，
         // 没有需要兼容的历史签名文件；放行等于让「基文档被换」重新变成盲区。
         let base_hash = field_hash(m, "base_hash")?;
+        let author_pqc = match m.get("author_pqc") {
+            Some(Value::Array(a)) => {
+                let mut keys = Vec::with_capacity(a.len());
+                for e in a {
+                    let km = match e {
+                        Value::Object(km) => km,
+                        _ => return Err(ManifestError::BadShape("author_pqc[]")),
+                    };
+                    let algo = match km.get("algo") {
+                        Some(Value::Int(n)) => *n as u8,
+                        _ => return Err(ManifestError::Missing("author_pqc[].algo")),
+                    };
+                    let bytes = match km.get("bytes") {
+                        Some(Value::Str(s)) => from_hex(s)
+                            .ok_or(ManifestError::BadShape("author_pqc[].bytes（需十六进制）"))?,
+                        _ => return Err(ManifestError::Missing("author_pqc[].bytes")),
+                    };
+                    keys.push(PqcPublicKey { algo, bytes });
+                }
+                keys
+            }
+            Some(_) => return Err(ManifestError::BadShape("author_pqc")),
+            None => Vec::new(),
+        };
         let patch = m.get("patch").cloned();
         let delegation = match m.get("delegation") {
             Some(Value::Object(d)) => Some(Delegation {
@@ -270,6 +316,7 @@ impl Layer {
             index,
             prev_hash,
             author,
+            author_pqc,
             base_hash,
             patch,
             delegation,
@@ -666,6 +713,39 @@ pub fn verify_chain(bytes: &[u8], algo: HashAlgo) -> Result<ChainReport, LayerEr
         }
         let body = l.canonical_bytes().map_err(LayerError::Canonical)?;
         prev_head = hash::digest(algo, &body).map_err(|_| LayerError::Truncated { at: 0 })?;
+
+        // 结构档也要说清「每层挂了哪些算法」：未知/预留号必须显式拒，不能当已验过。
+        // 本函数从不验签，故已知算法也要标「未验签」，避免把「识别出来」读成「验过」。
+        if !l.sigs.is_empty() {
+            let names: Vec<String> = l
+                .sigs
+                .iter()
+                .map(|s| match s.algo {
+                    0x40 => "0x40 Ed25519（仅结构，未验签）".to_string(),
+                    0x60 => {
+                        #[cfg(feature = "sign-pqc")]
+                        {
+                            "0x60 ML-DSA-65（verify_chain 仅结构检查，不验签）".to_string()
+                        }
+                        #[cfg(not(feature = "sign-pqc"))]
+                        {
+                            "0x60 ML-DSA-65（本构建未实现，未验签）".to_string()
+                        }
+                    }
+                    a => format!("0x{a:02x} 未知/预留"),
+                })
+                .collect();
+            lines.push(format!("层#{i}   签名算法 {}", names.join(", ")));
+            for s in &l.sigs {
+                if s.algo != 0x40 && s.algo != 0x60 {
+                    ok = false;
+                    lines.push(format!(
+                        "层#{i}   签名算法 0x{:02x} 未实现/预留，显式拒绝",
+                        s.algo
+                    ));
+                }
+            }
+        }
     }
 
     // 基文档绑定（§21.1b E）：每层记的 base_hash 必须与**当前文件**的基文档一致。
@@ -684,6 +764,12 @@ pub fn verify_chain(bytes: &[u8], algo: HashAlgo) -> Result<ChainReport, LayerEr
         } else {
             lines.push(format!("Trailer   head_hash OK（{} 层）", all.len()));
         }
+    }
+    if all.iter().any(|l| !l.sigs.is_empty()) {
+        lines.push(
+            "提示     verify_chain 只做结构检查、不验签；完整验签请用 `amberice verify` / `sign::verify`"
+                .to_string(),
+        );
     }
     lines.push(format!(
         "结论     {}（{} 层，仅结构）",

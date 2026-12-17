@@ -216,6 +216,10 @@ pub mod sha256;
 pub mod store;
 #[cfg(feature = "sign")]
 pub mod sign;
+/// ML-DSA-65 (§20 `0x60`) 适配层：唯一接触 `ml_dsa` 具体类型的地方。
+/// ｜ Sole adapter over `ml_dsa`; only compiled with `sign-pqc`.
+#[cfg(feature = "sign-pqc")]
+pub mod sign_pqc;
 /// 流式读取：按需读段 / 载荷，不整份载入。绑 `std::io::{Read, Seek}`，no_std 档不编。
 /// ｜ Streaming reader: needs `std::io`; not compiled under `no_std`.
 #[cfg(not(feature = "no_std"))]
@@ -267,15 +271,22 @@ pub use hash::HashAlgo;
 pub use ingest::{
     Commit, History, IngestError, IngestOptions, Ingestor, PushOutcome, Recovery,
 };
-pub use layer::{append_unsigned, layers};
+pub use layer::{append_unsigned, layers, PqcPublicKey};
 pub use redact::{
     RedactAction, RedactError, RedactRule, RedactRules, RedactViolation,
 };
 #[cfg(feature = "sign")]
 pub use sign::{
     append_layer, append_layer_checked, compact, verify, verify_trusted, verify_trusted_with,
-    verify_with, KeyPair, SignError, VerifyReport, ED25519,
+    verify_with, KeyPair, SignError, VerifyReport, ED25519, ML_DSA_65, ML_DSA_65_PUBLIC_LEN,
+    ML_DSA_65_SIGNATURE_LEN,
 };
+/// 双签写入口：Ed25519-only 输出保持不变，显式调用才产出 0x60。
+/// ｜ Dual-sign writers; opt-in via `sign-pqc`.
+#[cfg(feature = "sign-pqc")]
+pub use sign::{append_layer_dual, append_layer_dual_checked, compact_dual};
+#[cfg(feature = "sign-pqc")]
+pub use sign_pqc::MlDsaKeyPair;
 pub use manifest::{
     check_caps, check_caps_against, CapStatus, CapabilityRegistry, CapsVerdict, Manifest,
     ManifestError, ManifestPayload, ManifestSegment,

@@ -33,15 +33,18 @@ amberice — 通用二进制信封 .ambr（SML 是内置载荷之一）
   amberice unpack  <file> <destdir>        把归档里的载荷逐个写出到目录
 
 签名与层链（T4，需 `--features sign`）:
-  amberice keygen  [--out FILE]            生成 Ed25519 密钥（seed/pub 各一行十六进制）
+  amberice keygen  [--out FILE] [--pqc]    生成密钥；`--pqc` 另出 pqc_seed/pqc_pub 两行（需 sign-pqc）
   amberice sign    <file> --seed HEX|FILE [--patch P.ambr] [-o OUT] [--in-place]
-                                      [--delegation F]
+                                      [--delegation F] [--pqc | --pqc-seed HEX|FILE]
+                                      PQC 开关走 0x60 双签；不带时输出与旧版逐字节一致
   amberice append  <file> <patch.ambr> --seed HEX|FILE [--expect-head HEX64] [-o OUT]
+                                      [--pqc | --pqc-seed HEX|FILE]
                                       `--expect-head` 把追加钉在写者看到的链头上（D20）
-  amberice compact <file> --seed HEX|FILE [-o OUT] [--evidence FILE]
+  amberice compact <file> --seed HEX|FILE [-o OUT] [--evidence FILE] [--pqc-seed HEX|FILE]
+                                      含 0x60 的链必须给双密钥，禁止单密钥静默降级
                                       合并多层并**重签**（D8 唯一例外；丢弃历史，旧锚点要重建）；
                                       `--evidence` 另写一份 SML canonical 旁证（D54）
-  amberice migrate <file> --to fmt=N (-o OUT | --in-place) [--seed HEX|FILE]
+  amberice migrate <file> --to fmt=N (-o OUT | --in-place) [--seed HEX|FILE] [--pqc-seed HEX|FILE]
                                       fmt 升级骨架：只支持 fmt=0；有层必须给 --seed 重签
   amberice delegate --seed OLD --to PUBKEY --max N [--out FILE]   签一份换钥授权（D16）
   amberice verify  <file> [--trust HEX64] [--allow-unsigned]
@@ -79,7 +82,20 @@ T5 压缩与加密（库）/ T6 互转（库在 `sml::envelope`）。施工顺�
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    // debug 档下 ML-DSA-65 的栈帧较深，Windows 主线程默认栈会溢出；统一在 16 MiB 栈的
+    // 工作线程里跑整条命令面。`spawn` / `join` 任一失败都按退出码 1 明确报错，不用 unwrap。
+    let worker = std::thread::Builder::new()
+        .name("amberice-cli".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || run(&args));
+    let result = match worker {
+        Ok(handle) => match handle.join() {
+            Ok(r) => r,
+            Err(_) => Err((1, "CLI 工作线程异常终止（panic）".to_string())),
+        },
+        Err(e) => Err((1, format!("CLI 工作线程启动失败：{e}"))),
+    };
+    match result {
         Ok(msg) => {
             println!("{msg}");
             ExitCode::SUCCESS
@@ -829,12 +845,14 @@ fn tree_cmd(args: &[String]) -> Result<String, (u8, String)> {
             Some(d) => format!("delegation ≤ {}", d.max_index),
             None => "-".to_string(),
         };
+        let algos: Vec<String> = l.sigs.iter().map(|s| format!("0x{:02x}", s.algo)).collect();
         out.push(format!(
-            "  层#{:<3} 作者 {}…  {}  签名 {} 条  {}",
+            "  层#{:<3} 作者 {}…  {}  签名 {} 条 [{}]  {}",
             l.index,
             hex_prefix(&l.author),
             patch,
             l.sigs.len(),
+            algos.join(" "),
             deleg
         ));
     }
@@ -846,6 +864,7 @@ fn keygen_cmd(args: &[String]) -> Result<String, (u8, String)> {
     #[cfg(feature = "sign")]
     {
         let mut out_path: Option<&String> = None;
+        let mut want_pqc = false;
         let mut i = 0;
         while i < args.len() {
             if args[i] == "--out" {
@@ -856,14 +875,39 @@ fn keygen_cmd(args: &[String]) -> Result<String, (u8, String)> {
                 i += 2;
                 continue;
             }
+            if args[i] == "--pqc" {
+                want_pqc = true;
+                i += 1;
+                continue;
+            }
             return Err((2, format!("`keygen` 不认识参数 `{}`", args[i])));
         }
         let kp = amberice::KeyPair::generate().map_err(|e| (1, e.to_string()))?;
-        let text = format!("seed:{}\npub:{}\n", kp.seed_hex(), kp.public_hex());
+        #[allow(unused_mut)]
+        let mut text = format!("seed:{}\npub:{}\n", kp.seed_hex(), kp.public_hex());
+        if want_pqc {
+            #[cfg(feature = "sign-pqc")]
+            {
+                let mut seed = [0u8; 32];
+                getrandom::fill(&mut seed).map_err(|e| (1, format!("取不到 OS 熵：{e}")))?;
+                let pqc = amberice::MlDsaKeyPair::from_seed(&seed);
+                text.push_str(&format!(
+                    "pqc_seed:{}\npqc_pub:{}\n",
+                    pqc.seed_hex(),
+                    pqc.public_hex()
+                ));
+            }
+            #[cfg(not(feature = "sign-pqc"))]
+            {
+                return Err((
+                    1,
+                    "本构建未启用 `sign-pqc` feature，无法生成 0x60 ML-DSA-65 密钥".to_string(),
+                ));
+            }
+        }
         match out_path {
             Some(p) => {
-                std::fs::write(p, text.as_bytes())
-                    .map_err(|e| (1, format!("写 {p} 失败：{e}")))?;
+                std::fs::write(p, text.as_bytes()).map_err(|e| (1, format!("写 {p} 失败：{e}")))?;
                 Ok(format!(
                     "已写入 {p}\n注意：seed 是私钥，别提交、别贴群里（权限请自行收紧）"
                 ))
@@ -889,6 +933,7 @@ fn compact_cmd(args: &[String]) -> Result<String, (u8, String)> {
         let mut seed_src: Option<&String> = None;
         let mut out_path: Option<&String> = None;
         let mut evidence: Option<&String> = None;
+        let mut pqc_seed_src: Option<&String> = None;
         let mut i = 0;
         while i < args.len() {
             match args[i].as_str() {
@@ -911,6 +956,13 @@ fn compact_cmd(args: &[String]) -> Result<String, (u8, String)> {
                         return Err((2, "`--evidence` 需要一个路径".to_string()));
                     };
                     evidence = Some(v);
+                    i += 2;
+                }
+                "--pqc-seed" => {
+                    let Some(v) = args.get(i + 1) else {
+                        return Err((2, "`--pqc-seed` 需要种子或文件".to_string()));
+                    };
+                    pqc_seed_src = Some(v);
                     i += 2;
                 }
                 other => {
@@ -939,11 +991,26 @@ fn compact_cmd(args: &[String]) -> Result<String, (u8, String)> {
         let seed = read_seed(seed_src)?;
         let kp = amberice::KeyPair::from_seed_hex(&seed).map_err(|e| (1, e.to_string()))?;
         let bytes = std::fs::read(file).map_err(|e| (1, format!("读 {file} 失败：{e}")))?;
-        let algo = amberice::container::hash_algo(&bytes).map_err(|e| (1, format!("{file}: {e}")))?;
-        let before = amberice::layer::layers(&bytes).map(|l| l.len()).unwrap_or(0);
-        let old_head = amberice::layer::chain_head(&bytes, algo)
-            .map_err(|e| (1, format!("{file}: {e}")))?;
-        let fresh = amberice::compact(&bytes, &kp, algo).map_err(|e| (1, e.to_string()))?;
+        let algo =
+            amberice::container::hash_algo(&bytes).map_err(|e| (1, format!("{file}: {e}")))?;
+        let before = amberice::layer::layers(&bytes)
+            .map(|l| l.len())
+            .unwrap_or(0);
+        let old_head =
+            amberice::layer::chain_head(&bytes, algo).map_err(|e| (1, format!("{file}: {e}")))?;
+        let pqc_seed: Option<String> = match pqc_seed_src {
+            #[cfg(feature = "sign-pqc")]
+            Some(v) => Some(read_pqc_seed(v)?),
+            #[cfg(not(feature = "sign-pqc"))]
+            Some(_) => {
+                return Err((
+                    1,
+                    "本构建未启用 `sign-pqc` feature，0x60 ML-DSA-65 不可用".to_string(),
+                ))
+            }
+            None => None,
+        };
+        let fresh = compact_signed(&bytes, &kp, pqc_seed.as_deref(), algo)?;
         let dest = out_path.map(|s| s.as_str()).unwrap_or(file.as_str());
         write_atomic(dest, &fresh)?;
         if let Some(ev) = evidence {
@@ -965,15 +1032,25 @@ fn compact_cmd(args: &[String]) -> Result<String, (u8, String)> {
 
 /// `amberice migrate <file> --to fmt=N` —— fmt 升级骨架（D49）。
 /// 只支持当前布局（`fmt=0`）；未知目标明确拒绝。文件有层时必须给 `--seed` 重签。
+#[cfg_attr(not(feature = "sign"), allow(unused_assignments))]
 fn migrate_cmd(args: &[String]) -> Result<String, (u8, String)> {
     let mut file: Option<&String> = None;
     let mut to: Option<u32> = None;
     let mut out_path: Option<&String> = None;
     let mut in_place = false;
     let mut seed_src: Option<&String> = None;
+    #[cfg_attr(not(feature = "sign"), allow(unused_variables, unused_assignments))]
+    let mut pqc_seed_src: Option<&String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--pqc-seed" => {
+                let Some(v) = args.get(i + 1) else {
+                    return Err((2, "`--pqc-seed` 需要 HEX 或文件".to_string()));
+                };
+                pqc_seed_src = Some(v);
+                i += 2;
+            }
             "--to" => {
                 let Some(v) = args.get(i + 1) else {
                     return Err((2, "`--to` 需要 fmt 编号".to_string()));
@@ -1054,11 +1131,22 @@ fn migrate_cmd(args: &[String]) -> Result<String, (u8, String)> {
             #[cfg(feature = "sign")]
             {
                 let seed = read_seed(src)?;
-                let kp =
-                    amberice::KeyPair::from_seed_hex(&seed).map_err(|e| (1, e.to_string()))?;
+                let kp = amberice::KeyPair::from_seed_hex(&seed).map_err(|e| (1, e.to_string()))?;
                 let algo = amberice::container::hash_algo(&bytes)
                     .map_err(|e| (1, format!("{file}: {e}")))?;
-                amberice::compact(&bytes, &kp, algo).map_err(|e| (1, e.to_string()))?
+                let pqc_seed: Option<String> = match pqc_seed_src {
+                    #[cfg(feature = "sign-pqc")]
+                    Some(v) => Some(read_pqc_seed(v)?),
+                    #[cfg(not(feature = "sign-pqc"))]
+                    Some(_) => {
+                        return Err((
+                            1,
+                            "本构建未启用 `sign-pqc` feature，0x60 ML-DSA-65 不可用".to_string(),
+                        ))
+                    }
+                    None => None,
+                };
+                compact_signed(&bytes, &kp, pqc_seed.as_deref(), algo)?
             }
             #[cfg(not(feature = "sign"))]
             {
@@ -1117,10 +1205,23 @@ fn sign_cmd(args: &[String], need_patch: bool) -> Result<String, (u8, String)> {
         let mut out_path: Option<&String> = None;
         let mut deleg_path: Option<&String> = None;
         let mut expect_head: Option<[u8; 32]> = None;
+        let mut pqc_flag = false;
+        let mut pqc_seed_src: Option<&String> = None;
         let mut in_place = false;
         let mut i = 0;
         while i < args.len() {
             match args[i].as_str() {
+                "--pqc" => {
+                    pqc_flag = true;
+                    i += 1;
+                }
+                "--pqc-seed" => {
+                    let Some(v) = args.get(i + 1) else {
+                        return Err((2, "`--pqc-seed` 需要十六进制种子或文件路径".to_string()));
+                    };
+                    pqc_seed_src = Some(v);
+                    i += 2;
+                }
                 "--seed" => {
                     let Some(v) = args.get(i + 1) else {
                         return Err((2, "`--seed` 需要一个十六进制种子或文件路径".to_string()));
@@ -1178,29 +1279,72 @@ fn sign_cmd(args: &[String], need_patch: bool) -> Result<String, (u8, String)> {
             }
         }
         let Some(file) = file else {
-            return Err((2, "用法: amberice sign <file> --seed HEX|FILE [--patch P.ambr]".to_string()));
+            return Err((
+                2,
+                "用法: amberice sign <file> --seed HEX|FILE [--patch P.ambr]".to_string(),
+            ));
         };
         if need_patch && patch_path.is_none() {
             return Err((2, "`append` 必须给一个补丁文件".to_string()));
         }
         let Some(seed_src) = seed_src else {
-            return Err((2, "必须给 `--seed`（十六进制种子，或含 `seed:` 行的文件）".to_string()));
+            return Err((
+                2,
+                "必须给 `--seed`（十六进制种子，或含 `seed:` 行的文件）".to_string(),
+            ));
         };
 
         // 种子：既接受 64 位十六进制，也接受 keygen 写出的文件
-        let seed = if seed_src.len() == 64 && seed_src.chars().all(|c| c.is_ascii_hexdigit()) {
-            seed_src.clone()
-        } else {
-            let text = std::fs::read_to_string(seed_src)
-                .map_err(|e| (1, format!("读 {seed_src} 失败：{e}")))?;
-            text.lines()
-                .find_map(|l| l.strip_prefix("seed:").map(|s| s.trim().to_string()))
-                .ok_or((1, format!("{seed_src} 里没有 `seed:` 行")))? 
-        };
+        let (seed, seed_file_text) =
+            if seed_src.len() == 64 && seed_src.chars().all(|c| c.is_ascii_hexdigit()) {
+                (seed_src.clone(), None)
+            } else {
+                let text = std::fs::read_to_string(seed_src)
+                    .map_err(|e| (1, format!("读 {seed_src} 失败：{e}")))?;
+                let seed = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("seed:").map(|s| s.trim().to_string()))
+                    .ok_or((1, format!("{seed_src} 里没有 `seed:` 行")))?;
+                (seed, Some(text))
+            };
         let kp = amberice::KeyPair::from_seed_hex(&seed).map_err(|e| (1, e.to_string()))?;
 
+        // PQC 种子：`--pqc-seed` 显式给；`--pqc` 从同一份 keygen 文件读 pqc_seed: 行。
+        let pqc_seed = match (pqc_flag, pqc_seed_src) {
+            (true, Some(_)) => return Err((2, "`--pqc` 与 `--pqc-seed` 只能给一个".to_string())),
+            (false, Some(v)) => {
+                #[cfg(feature = "sign-pqc")]
+                {
+                    Some(read_pqc_seed(v)?)
+                }
+                #[cfg(not(feature = "sign-pqc"))]
+                {
+                    let _ = v;
+                    return Err((
+                        1,
+                        "本构建未启用 `sign-pqc` feature，0x60 ML-DSA-65 不可用".to_string(),
+                    ));
+                }
+            }
+            (true, None) => {
+                let text = seed_file_text.ok_or_else(|| {
+                    (
+                        2,
+                        "`--pqc` 需要 `--seed` 指向 keygen --pqc 写出的文件；或用 `--pqc-seed HEX|FILE`".to_string(),
+                    )
+                })?;
+                let s = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("pqc_seed:").map(|v| v.trim().to_string()))
+                    .ok_or_else(|| (1, format!("{seed_src} 里没有 `pqc_seed:` 行")))?;
+                Some(s)
+            }
+            (false, None) => None,
+        };
+
         let bytes = std::fs::read(file).map_err(|e| (1, format!("读 {file} 失败：{e}")))?;
-        let algo = amberice::container::hash_algo(&bytes).map_err(|e| (1, format!("{file}: {e}")))?;
+        let algo =
+            amberice::container::hash_algo(&bytes).map_err(|e| (1, format!("{file}: {e}")))?;
         let patch = match patch_path {
             Some(p) => {
                 let pb = std::fs::read(p).map_err(|e| (1, format!("读 {p} 失败：{e}")))?;
@@ -1220,17 +1364,23 @@ fn sign_cmd(args: &[String], need_patch: bool) -> Result<String, (u8, String)> {
         };
 
         // D20：给了 `--expect-head` 就走带冲突检测的追加，否则沿用无条件追加
-        let signed = match &expect_head {
-            Some(h) => amberice::append_layer_checked(&bytes, &kp, patch.clone(), delegation, algo, h),
-            None => amberice::append_layer(&bytes, &kp, patch.clone(), delegation, algo),
-        }
-        .map_err(|e| (1, e.to_string()))?;
+        let signed = append_signed(
+            &bytes,
+            &kp,
+            pqc_seed.as_deref(),
+            patch.clone(),
+            delegation,
+            algo,
+            expect_head,
+        )?;
         let dest = match (out_path, in_place) {
             (Some(p), _) => p.as_str(),
             (None, _) => file.as_str(), // 默认原地（与 `git commit` 同直觉）
         };
         write_atomic(dest, &signed)?;
-        let n = amberice::layer::layers(&signed).map(|l| l.len()).unwrap_or(0);
+        let n = amberice::layer::layers(&signed)
+            .map(|l| l.len())
+            .unwrap_or(0);
         Ok(format!(
             "已追加 1 层 → {dest}（现有 {n} 层，{} B）",
             signed.len()
@@ -1330,6 +1480,99 @@ fn read_seed(src: &str) -> Result<String, (u8, String)> {
     text.lines()
         .find_map(|l| l.strip_prefix("seed:").map(|s| s.trim().to_string()))
         .ok_or((1, format!("{src} 里没有 `seed:` 行")))
+}
+
+/// PQC 种子：32 B 十六进制，或 keygen `--pqc` 写出的含 `pqc_seed:` 行的文件。
+/// ｜ Read a PQC seed from hex or from a `--pqc` key file.
+#[cfg(feature = "sign-pqc")]
+fn read_pqc_seed(src: &str) -> Result<String, (u8, String)> {
+    if src.len() == 64 && src.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(src.to_string());
+    }
+    let text = std::fs::read_to_string(src).map_err(|e| (1, format!("读 {src} 失败：{e}")))?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("pqc_seed:").map(|s| s.trim().to_string()))
+        .ok_or((1, format!("{src} 里没有 `pqc_seed:` 行")))
+}
+
+/// 追加一层：有 PQC 种子就双签，否则保持原 Ed25519-only 字节输出不变。
+/// ｜ Append with optional dual signing; no seed means the untouched Ed25519 path.
+#[cfg(feature = "sign")]
+fn append_signed(
+    bytes: &[u8],
+    key: &amberice::KeyPair,
+    pqc_seed: Option<&str>,
+    patch: Option<amberice::Value>,
+    delegation: Option<amberice::layer::Delegation>,
+    algo: amberice::HashAlgo,
+    expect_head: Option<[u8; 32]>,
+) -> Result<Vec<u8>, (u8, String)> {
+    #[cfg(feature = "sign-pqc")]
+    {
+        let pqc = match pqc_seed {
+            Some(s) => {
+                Some(amberice::MlDsaKeyPair::from_seed_hex(s).map_err(|e| (1, e.to_string()))?)
+            }
+            None => None,
+        };
+        let out = match (pqc, expect_head) {
+            (Some(p), Some(h)) => {
+                amberice::append_layer_dual_checked(bytes, key, &p, patch, delegation, algo, &h)
+            }
+            (Some(p), None) => amberice::append_layer_dual(bytes, key, &p, patch, delegation, algo),
+            (None, Some(h)) => {
+                amberice::append_layer_checked(bytes, key, patch, delegation, algo, &h)
+            }
+            (None, None) => amberice::append_layer(bytes, key, patch, delegation, algo),
+        };
+        out.map_err(|e| (1, e.to_string()))
+    }
+    #[cfg(not(feature = "sign-pqc"))]
+    {
+        if pqc_seed.is_some() {
+            return Err((
+                1,
+                "本构建未启用 `sign-pqc` feature，0x60 ML-DSA-65 不可用".to_string(),
+            ));
+        }
+        let out = match expect_head {
+            Some(h) => amberice::append_layer_checked(bytes, key, patch, delegation, algo, &h),
+            None => amberice::append_layer(bytes, key, patch, delegation, algo),
+        };
+        out.map_err(|e| (1, e.to_string()))
+    }
+}
+
+/// 重签：给 PQC 种子则双密钥 compact，否则保持 Ed25519-only；含 0x60 的链单密钥会显式报错。
+/// ｜ Re-sign with dual keys when a PQC seed is given; a PQC chain never downgrades silently.
+#[cfg(feature = "sign")]
+fn compact_signed(
+    bytes: &[u8],
+    key: &amberice::KeyPair,
+    pqc_seed: Option<&str>,
+    algo: amberice::HashAlgo,
+) -> Result<Vec<u8>, (u8, String)> {
+    #[cfg(feature = "sign-pqc")]
+    {
+        match pqc_seed {
+            Some(s) => {
+                let pqc =
+                    amberice::MlDsaKeyPair::from_seed_hex(s).map_err(|e| (1, e.to_string()))?;
+                amberice::compact_dual(bytes, key, &pqc, algo).map_err(|e| (1, e.to_string()))
+            }
+            None => amberice::compact(bytes, key, algo).map_err(|e| (1, e.to_string())),
+        }
+    }
+    #[cfg(not(feature = "sign-pqc"))]
+    {
+        if pqc_seed.is_some() {
+            return Err((
+                1,
+                "本构建未启用 `sign-pqc` feature，0x60 ML-DSA-65 不可用".to_string(),
+            ));
+        }
+        amberice::compact(bytes, key, algo).map_err(|e| (1, e.to_string()))
+    }
 }
 
 /// 解析 `delegate` 写出的文件（`from:` / `sig:` / `max:` 三行）。

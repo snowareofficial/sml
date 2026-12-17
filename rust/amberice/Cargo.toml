@@ -68,6 +68,11 @@ sml-value = { version = "0.6.9-dev.0", path = "../sml-value", default-features =
 # 被**排除**的同期热点：`ring`（RUSTSEC-2025-0010 直接标 unmaintained）、
 # `ruzstd`（2026-10-13 HIGH 解压炸弹）、`zstd` 绑定（2026-10-26 三条新公告，属 T5，等冷却）。
 ed25519-dalek = { version = "3.0", optional = true, default-features = false }
+# 后量子签名（0x60 ML-DSA-65 / FIPS 204）：只在 `sign-pqc` feature 下进来（用户 2026-12-17 定）。
+# 选型台账（2026-12-17 核对）：RustCrypto `ml-dsa` 0.1.3，许可证 Apache-2.0 OR MIT；
+# OSV clean（python rust/osv_check.py，2026-12-17）；`default-features = false` 关掉 getrandom /
+# pkcs8 / alloc。版本精确钉 `=0.1.3`（要求 Rust 1.87 / edition 2024），不自动升级。
+ml-dsa = { version = "=0.1.3", optional = true, default-features = false }
 # 熵源：唯一 std-only 的那一块。no_std 档由调用方给种子 / 盐（见 `KeyPair::from_seed`、
 # `dump_encrypted_with_salt`），因此 `getrandom` 只挂在 `std` 档上。
 getrandom = { version = "0.3", optional = true }
@@ -126,6 +131,9 @@ preserve_order = ["sml-value/preserve_order"]
 # **no_std 档可用**：验签 / 签名 / 层链都是纯计算；只有 `KeyPair::generate()`（要熵）
 # 留在 std 档，no_std 用 `KeyPair::from_seed` 从调用方的熵派生。
 sign = ["dep:ed25519-dalek"]
+# 后量子签名（0x60 ML-DSA-65）：显式 opt-in，隐含 `sign`（Ed25519 仍是默认/既有行为）。
+# 未开本 feature 的构建遇到 0x60 一律明确拒绝，不跳过、不降级。
+sign-pqc = ["sign", "dep:ml-dsa"]
 # 压缩（T5）：段级 `comp` 字段（§19.1 / §20 的 `0x01 zstd`）。
 # 关掉后仍**能读**未压缩文件；读到压缩段会明确报「本构建不支持该压缩算法」。
 compress = ["dep:zstd"]

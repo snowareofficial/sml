@@ -28,12 +28,23 @@ use crate::prelude::*;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::hash::HashAlgo;
-use crate::layer::{self, Delegation, Layer, LayerError, SigEntry};
+use crate::layer::{self, Delegation, Layer, LayerError, PqcPublicKey, SigEntry};
 use sml_value::Value;
 
-/// §20 algorithm id for Ed25519 — the only signature algorithm this build implements.
-/// §20 的 Ed25519 编号 —— 本构建唯一实现的签名算法。
+#[cfg(feature = "sign-pqc")]
+use crate::sign_pqc::{self, MlDsaKeyPair};
+
+/// §20 algorithm id for Ed25519 — the default and always-available signature algorithm.
+/// §20 的 Ed25519 编号 —— 默认且始终可用的签名算法。
 pub const ED25519: u8 = 0x40;
+
+/// §20 algorithm id for ML-DSA-65 (FIPS 204); only built with `sign-pqc`.
+/// §20 的 ML-DSA-65 编号；仅 `sign-pqc` 构建实现。
+pub const ML_DSA_65: u8 = 0x60;
+/// Encoded ML-DSA-65 public key length ｜ ML-DSA-65 公钥长度。
+pub const ML_DSA_65_PUBLIC_LEN: usize = 1952;
+/// Encoded ML-DSA-65 signature length ｜ ML-DSA-65 签名长度。
+pub const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
 
 /// A signing key (Ed25519 seed + derived public key). ｜ 一把签名密钥。
 pub struct KeyPair {
@@ -148,11 +159,8 @@ pub fn append_layer_checked(
 /// 用 `--trust` 钉过旧链头的调用方会在 compact 后收到 `head 不符`：这是**正确**的，
 /// compact 换了链条，应当重新建立锚点。
 /// ｜ History is intentionally dropped; any old `--trust` anchor must be re-established.
-pub fn compact(
-    bytes: &[u8],
-    key: &KeyPair,
-    algo: HashAlgo,
-) -> Result<Vec<u8>, SignError> {
+pub fn compact(bytes: &[u8], key: &KeyPair, algo: HashAlgo) -> Result<Vec<u8>, SignError> {
+    reject_pqc_without_dual_key(bytes)?;
     let current = crate::load(bytes).map_err(SignError::Container)?;
     // `load` 的对象来自 canonical 解码（键序即源序），转换不会失败；
     // 但按类型来走，失败也只是把 CanonicalError 如实上抛。
@@ -161,6 +169,33 @@ pub fn compact(
     append_layer(&fresh, key, None, None, algo)
 }
 
+/// `compact` with both keys, for chains that carry `0x60` signatures (§20).
+/// 含 0x60 签名的链必须用双密钥重签，禁止静默降级为 Ed25519。
+#[cfg(feature = "sign-pqc")]
+pub fn compact_dual(
+    bytes: &[u8],
+    key: &KeyPair,
+    pqc: &MlDsaKeyPair,
+    algo: HashAlgo,
+) -> Result<Vec<u8>, SignError> {
+    let current = crate::load(bytes).map_err(SignError::Container)?;
+    let cv = sml_value::CanonicalValue::try_from(current)?;
+    let fresh = crate::dump(&cv).map_err(SignError::Container)?;
+    append_layer_dual(&fresh, key, pqc, None, None, algo)
+}
+
+fn reject_pqc_without_dual_key(bytes: &[u8]) -> Result<(), SignError> {
+    let all = layer::layers(bytes).map_err(SignError::Layer)?;
+    if all
+        .iter()
+        .any(|l| l.sigs.iter().any(|s| s.algo == ML_DSA_65))
+    {
+        return Err(SignError::CompactNeedsDualKey);
+    }
+    Ok(())
+}
+
+/// Append an Ed25519-only signed layer (unchanged byte output). ｜ 追加 Ed25519-only 层。
 pub fn append_layer(
     bytes: &[u8],
     key: &KeyPair,
@@ -168,7 +203,127 @@ pub fn append_layer(
     delegation: Option<Delegation>,
     algo: HashAlgo,
 ) -> Result<Vec<u8>, SignError> {
+    append_layer_with(
+        bytes,
+        key.public_bytes(),
+        Vec::new(),
+        patch,
+        delegation,
+        algo,
+        |text| {
+            let sig = key.signing.sign(text.as_bytes());
+            Ok(vec![SigEntry {
+                algo: ED25519,
+                bytes: sig.to_bytes().to_vec(),
+            }])
+        },
+    )
+}
+
+/// Append a dual-signed layer: `[0x40, 0x60]` in that fixed order (§20 / D36).
+/// 追加双签层：签名数组固定 `[0x40, 0x60]`。
+#[cfg(feature = "sign-pqc")]
+pub fn append_layer_dual(
+    bytes: &[u8],
+    key: &KeyPair,
+    pqc: &MlDsaKeyPair,
+    patch: Option<Value>,
+    delegation: Option<Delegation>,
+    algo: HashAlgo,
+) -> Result<Vec<u8>, SignError> {
+    append_layer_with(
+        bytes,
+        key.public_bytes(),
+        vec![PqcPublicKey {
+            algo: ML_DSA_65,
+            bytes: pqc.public_bytes().to_vec(),
+        }],
+        patch,
+        delegation,
+        algo,
+        |text| {
+            let ed = key.signing.sign(text.as_bytes());
+            Ok(vec![
+                SigEntry {
+                    algo: ED25519,
+                    bytes: ed.to_bytes().to_vec(),
+                },
+                SigEntry {
+                    algo: ML_DSA_65,
+                    bytes: pqc.sign(text.as_bytes())?,
+                },
+            ])
+        },
+    )
+}
+
+/// Dual-sign variant of [`append_layer_checked`] (D20 optimistic lock). ｜ 双签 + 链头冲突检测。
+#[cfg(feature = "sign-pqc")]
+pub fn append_layer_dual_checked(
+    bytes: &[u8],
+    key: &KeyPair,
+    pqc: &MlDsaKeyPair,
+    patch: Option<Value>,
+    delegation: Option<Delegation>,
+    algo: HashAlgo,
+    expected_head: &[u8; 32],
+) -> Result<Vec<u8>, SignError> {
+    let actual = layer::chain_head(bytes, algo)
+        .map_err(SignError::Layer)?
+        .unwrap_or([0u8; 32]);
+    if actual != *expected_head {
+        return Err(SignError::AppendConflict {
+            expected: *expected_head,
+            actual,
+        });
+    }
+    append_layer_dual(bytes, key, pqc, patch, delegation, algo)
+}
+
+/// 写端前置校验：不让「写成功但 `verify` 必失败」的链落盘。
+///
+/// 含 0x60 的链不能用 Ed25519-only 层追加；双签换钥本批不支持，必须走
+/// `compact_dual` 重写（§21.1b F）。｜ Fail before writing, not at verify time.
+fn validate_append_chain_state(
+    existing: &[Layer],
+    author: &[u8; 32],
+    author_pqc: &[PqcPublicKey],
+) -> Result<(), SignError> {
+    let chain_has_pqc = existing.iter().any(|l| {
+        l.sigs.iter().any(|s| s.algo == ML_DSA_65)
+            || l.author_pqc.iter().any(|k| k.algo == ML_DSA_65)
+    });
+    if author_pqc.is_empty() {
+        return if chain_has_pqc {
+            Err(SignError::ChainNeedsDualSign)
+        } else {
+            Ok(())
+        };
+    }
+    if let Some(prev) = existing.last() {
+        if prev.author != *author || prev.author_pqc != author_pqc {
+            return Err(SignError::PqcKeyChangeNeedsDelegationV2);
+        }
+    }
+    Ok(())
+}
+
+/// Shared append path; the Ed25519-only call passes an empty PQC key set.
+/// 共用追加路径；Ed25519-only 传入空的 PQC 公钥集合。
+fn append_layer_with<F>(
+    bytes: &[u8],
+    author: [u8; 32],
+    author_pqc: Vec<PqcPublicKey>,
+    patch: Option<Value>,
+    delegation: Option<Delegation>,
+    algo: HashAlgo,
+    sign_layer: F,
+) -> Result<Vec<u8>, SignError>
+where
+    F: FnOnce(&str) -> Result<Vec<SigEntry>, SignError>,
+{
     let existing = layer::layers(bytes).map_err(SignError::Layer)?;
+    validate_append_chain_state(&existing, &author, &author_pqc)?;
     let old_trailer = layer::Trailer::parse(bytes);
 
     let prev_hash = match existing.last() {
@@ -179,22 +334,20 @@ pub fn append_layer(
     // 基文档摘要：从**当前文件**算，写进层并进入签名文本（甲方案）。
     // 追加时基文档不变（只是层区变长），所以后续各层记的是同一个值。
     let base = layer::base_hash(bytes, algo).map_err(SignError::Layer)?;
-    let mut l = Layer::new(index, prev_hash, key.public_bytes(), base);
+    let mut l = Layer::new(index, prev_hash, author, base);
+    l.author_pqc = author_pqc;
     l.patch = patch;
     l.delegation = delegation;
 
     let text = l.signed_text()?;
-    let sig = key.signing.sign(text.as_bytes());
-    l.sigs.push(SigEntry {
-        algo: ED25519,
-        bytes: sig.to_bytes().to_vec(),
-    });
+    l.sigs = sign_layer(&text)?;
 
     let body = l.canonical_bytes()?;
     let prev_off = old_trailer.map(|t| t.last_layer_off).unwrap_or(0);
     let new_off = bytes.len() as u64;
 
-    let mut out = Vec::with_capacity(bytes.len() + body.len() + layer::LAYER_HEADER_LEN + layer::TRAILER_LEN);
+    let mut out =
+        Vec::with_capacity(bytes.len() + body.len() + layer::LAYER_HEADER_LEN + layer::TRAILER_LEN);
     out.extend_from_slice(bytes);
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(&prev_off.to_le_bytes());
@@ -400,50 +553,147 @@ pub fn verify_with(
                 continue;
             }
         };
-        let vk = match VerifyingKey::from_bytes(&l.author) {
-            Ok(vk) => vk,
-            Err(_) => {
-                ok = false;
-                lines.push(format!("层#{i}   作者公钥非法"));
-                continue;
-            }
-        };
-        for (j, s) in l.sigs.iter().enumerate() {
-            if s.algo != ED25519 {
+        // 同层重复 algo 一律拒绝；公钥/签名集合必须一致（D36）。
+        let mut seen: Vec<u8> = Vec::new();
+        for s in &l.sigs {
+            if seen.contains(&s.algo) {
                 ok = false;
                 lines.push(format!(
-                    "层#{i}   签名#{j} 用了未实现的算法 0x{:02x}",
+                    "层#{i}   签名数组里算法 0x{:02x} 重复，拒绝",
                     s.algo
                 ));
-                continue;
+            } else {
+                seen.push(s.algo);
             }
-            let arr: [u8; 64] = match s.bytes.as_slice().try_into() {
-                Ok(a) => a,
-                Err(_) => {
-                    ok = false;
-                    lines.push(format!("层#{i}   签名#{j} 长度不是 64 B"));
-                    continue;
+        }
+        let mut pqc_seen: Vec<u8> = Vec::new();
+        for k in &l.author_pqc {
+            if pqc_seen.contains(&k.algo) {
+                ok = false;
+                lines.push(format!(
+                    "层#{i}   author_pqc 里算法 0x{:02x} 重复，拒绝",
+                    k.algo
+                ));
+            } else {
+                pqc_seen.push(k.algo);
+            }
+            if k.algo != ML_DSA_65 {
+                ok = false;
+                lines.push(format!(
+                    "层#{i}   author_pqc 算法 0x{:02x} 未实现/预留，拒绝",
+                    k.algo
+                ));
+            }
+        }
+        let has_pqc_sig = l.sigs.iter().any(|s| s.algo == ML_DSA_65);
+        let has_pqc_key = l.author_pqc.iter().any(|k| k.algo == ML_DSA_65);
+        if has_pqc_sig != has_pqc_key {
+            ok = false;
+            lines.push(format!(
+                "层#{i}   PQC 公钥/签名集合不一致（0x60 签名={has_pqc_sig}，0x60 公钥={has_pqc_key}）"
+            ));
+        }
+        // 双签层的两路都必须出现：0x60 是**附加**签名，不是对 Ed25519 的替换。
+        if has_pqc_key && !(l.sigs.iter().any(|s| s.algo == ED25519) && has_pqc_sig) {
+            ok = false;
+            lines.push(format!(
+                "层#{i}   PQC 公钥存在但双签不完整：必须同时有 0x40 与 0x60 两路签名"
+            ));
+        }
+
+        for (j, s) in l.sigs.iter().enumerate() {
+            match s.algo {
+                ED25519 => {
+                    let arr: [u8; 64] = match s.bytes.as_slice().try_into() {
+                        Ok(a) => a,
+                        Err(_) => {
+                            ok = false;
+                            lines.push(format!("层#{i}   签名#{j} 0x40 长度不是 64 B"));
+                            continue;
+                        }
+                    };
+                    // 按算法分派后再构造对应验证器（纯 PQC 层不必碰 author）。
+                    let vk = match VerifyingKey::from_bytes(&l.author) {
+                        Ok(vk) => vk,
+                        Err(_) => {
+                            ok = false;
+                            lines.push(format!("层#{i}   作者公钥非法"));
+                            continue;
+                        }
+                    };
+                    match vk.verify_strict(text.as_bytes(), &Signature::from_bytes(&arr)) {
+                        Ok(()) => lines.push(format!(
+                            "层#{i}   签名#{j} OK（0x40 Ed25519，作者 {}…）",
+                            &hex(&l.author)[..8]
+                        )),
+                        Err(_) => {
+                            ok = false;
+                            lines.push(format!("层#{i}   签名#{j} 0x40 **验不过**"));
+                        }
+                    }
                 }
-            };
-            let sig = Signature::from_bytes(&arr);
-            match vk.verify_strict(text.as_bytes(), &sig) {
-                Ok(()) => lines.push(format!(
-                    "层#{i}   签名#{j} OK（作者 {}…）",
-                    &hex(&l.author)[..8]
-                )),
-                Err(_) => {
+                ML_DSA_65 => {
+                    #[cfg(feature = "sign-pqc")]
+                    {
+                        match l.author_pqc.iter().find(|k| k.algo == ML_DSA_65) {
+                            Some(k) => {
+                                match sign_pqc::verify(&k.bytes, text.as_bytes(), &s.bytes) {
+                                    Ok(()) => lines.push(format!(
+                                        "层#{i}   签名#{j} OK（0x60 ML-DSA-65，公钥 {}…）",
+                                        &hex(&k.bytes)[..8]
+                                    )),
+                                    Err(e) => {
+                                        ok = false;
+                                        lines.push(format!(
+                                            "层#{i}   签名#{j} 0x60 **验不过**：{e}"
+                                        ));
+                                    }
+                                }
+                            }
+                            None => {
+                                ok = false;
+                                lines.push(format!(
+                                    "层#{i}   签名#{j} 缺匹配的 author_pqc 0x60 公钥"
+                                ));
+                            }
+                        }
+                    }
+                    #[cfg(not(feature = "sign-pqc"))]
+                    {
+                        ok = false;
+                        lines.push(format!(
+                            "层#{i}   签名#{j} 算法 0x60 ML-DSA-65 未实现（本构建未开 sign-pqc），明确拒绝"
+                        ));
+                    }
+                }
+                a => {
                     ok = false;
-                    lines.push(format!("层#{i}   签名#{j} **验不过**"));
+                    lines.push(format!(
+                        "层#{i}   签名#{j} 算法 0x{a:02x} 未实现/预留，明确拒绝"
+                    ));
                 }
             }
         }
     }
 
-    // 4) 换钥授权链（D16）：作者变了必须有前一位作者的授权，且 j ≤ max_index
+    // 4) 换钥授权链（D16）：作者变了必须有前一位作者的授权，且 j ≤ max_index。
+    //    含 0x60 的链暂不支持换钥（delegation v2 未做）：Ed25519 delegation 不得放行。
+    let chain_has_pqc = all
+        .iter()
+        .any(|l| l.sigs.iter().any(|s| s.algo == ML_DSA_65));
     for i in 1..all.len() {
-        let prev_author = all[i - 1].author;
+        let prev = &all[i - 1];
+        let prev_author = prev.author;
         let cur = &all[i];
-        if cur.author == prev_author {
+        let keys_changed = cur.author != prev_author || cur.author_pqc != prev.author_pqc;
+        if chain_has_pqc && keys_changed {
+            ok = false;
+            lines.push(format!(
+                "层#{i}   PQC 换钥需要 delegation v2 / 本构建不支持（author 或 author_pqc 变化）"
+            ));
+            continue;
+        }
+        if !keys_changed {
             continue;
         }
         match &cur.delegation {
@@ -532,6 +782,35 @@ pub enum SignError {
     },
     /// `compact` could not read/rewrite the base document ｜ 合并时读写基文档失败。
     Container(crate::ContainerError),
+    /// The PQC seed is not 32 bytes of hex ｜ PQC 种子不是 32 B 十六进制。
+    BadPqcSeed,
+    /// PQC public key has the wrong length ｜ PQC 公钥长度不对。
+    PqcPublicKeyLength(usize),
+    /// Signature length does not match the algorithm ｜ 签名长度与算法规定不符。
+    SignatureLength {
+        /// §20 algorithm id ｜ 算法编号。
+        algo: u8,
+        /// Actual byte count ｜ 实际字节数。
+        len: usize,
+    },
+    /// PQC signature encoding is invalid ｜ PQC 签名编码非法。
+    BadPqcSignature,
+    /// PQC signature did not verify ｜ PQC 签名验不过。
+    PqcVerifyFailed,
+    /// ML-DSA signing failed ｜ ML-DSA 签名失败。
+    PqcSignFailed(String),
+    /// Algorithm id has no implementation in this build ｜ 本构建未实现该算法。
+    AlgorithmNotImplemented(u8),
+    /// The same algorithm appears twice in one layer ｜ 同层重复出现同一算法。
+    DuplicateAlgorithm(u8),
+    /// The matching PQC public key is missing ｜ 缺匹配的 PQC 公钥。
+    MissingPqcPublicKey(u8),
+    /// PQC key change requires delegation v2 ｜ PQC 换钥需要 delegation v2。
+    PqcKeyChangeNeedsDelegationV2,
+    /// A PQC chain cannot be appended to with an Ed25519-only layer ｜ 含 0x60 的链不能追加单签层。
+    ChainNeedsDualSign,
+    /// `compact` on a PQC chain needs both keys ｜ PQC 链重签必须给双密钥。
+    CompactNeedsDualKey,
 }
 
 impl From<crate::CanonicalError> for SignError {
@@ -562,6 +841,40 @@ impl core::fmt::Display for SignError {
                 &hex(actual)[..16]
             ),
             SignError::Container(e) => write!(f, "容器层：{e}"),
+            SignError::BadPqcSeed => write!(f, "PQC 种子必须是 32 字节（64 位十六进制）"),
+            SignError::PqcPublicKeyLength(n) => {
+                write!(f, "PQC 公钥长度不是 1952 B（实得 {n} B）")
+            }
+            SignError::SignatureLength { algo, len } => write!(
+                f,
+                "算法 0x{algo:02x} 的签名长度不符（应 0x40=64 B / 0x60=3309 B，实得 {len} B）"
+            ),
+            SignError::BadPqcSignature => write!(f, "ML-DSA-65 签名编码非法"),
+            SignError::PqcVerifyFailed => write!(f, "ML-DSA-65 签名验不过"),
+            SignError::PqcSignFailed(e) => write!(f, "ML-DSA-65 签名失败：{e}"),
+            SignError::AlgorithmNotImplemented(a) => {
+                write!(f, "算法 0x{a:02x} 本构建未实现，显式拒绝（不跳过、不降级）")
+            }
+            SignError::DuplicateAlgorithm(a) => {
+                write!(f, "同一层重复出现算法 0x{a:02x}，拒绝")
+            }
+            SignError::MissingPqcPublicKey(a) => {
+                write!(f, "缺匹配的算法 0x{a:02x} 公钥（author_pqc）")
+            }
+            SignError::PqcKeyChangeNeedsDelegationV2 => write!(
+                f,
+                "PQC 换钥需要 delegation v2 / 本构建不支持（author 或 author_pqc 变化）；\
+                 现有链升级请用 compact_dual 迁移（旧 --trust 锚点需重建）"
+            ),
+            SignError::ChainNeedsDualSign => write!(
+                f,
+                "这条链已含 0x60 签名，不能用 Ed25519-only 层追加（写出来 verify 必失败）；\
+                 请用 append_layer_dual，或走 compact_dual 迁移（旧 --trust 锚点需重建）"
+            ),
+            SignError::CompactNeedsDualKey => write!(
+                f,
+                "这条链含 0x60 签名；compact 必须用 Ed25519 + ML-DSA-65 双密钥重签，禁止单密钥静默降级"
+            ),
         }
     }
 }
@@ -569,11 +882,11 @@ impl core::fmt::Display for SignError {
 #[cfg(feature = "std")]
 impl std::error::Error for SignError {}
 
-fn hex(d: &[u8]) -> String {
+pub(crate) fn hex(d: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn from_hex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn from_hex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
