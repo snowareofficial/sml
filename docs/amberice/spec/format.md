@@ -1169,7 +1169,7 @@ amberice pack --meta pkg.sml out.ambr api-docs.smlex
 | **`0xB0–0xBF`** | **口令派生（KDF）**（2026-11-13 由 `0x50–0x5F` 迁来） | `0x00 none`（原始密钥）· `0xB1 Argon2id`（旧号 `0x51` 只读兼容，见 §20.4） |
 | **`0x30–0x3F`** | 哈希 | `0x30 SHA-256` · `0x31 SM3` · `0x32 BLAKE3` · `0x33` 国密 SM 抗量子（预留）· `0x34` 通用 PQC（预留）· `0x35–0x3D` 未分配槽（预留）· `0x3E` 扩展命名空间 · `0x3F` 私有/实验 |
 | **`0x40–0x5F`** | 签名（经典） | `0x40 Ed25519` · `0x41 ECDSA-P256-SHA256` · **`0x42` 国密 PQC 签名（预留）** · `0x50 SM2-with-SM3`（`0x51` 不再属于本组，见 §20.4） |
-| **`0x60–0x7F`** | 签名（PQC） | `0x60 ML-DSA-65` · `0x61 ML-DSA-87` · **`0x62` 国密 PQC 签名（预留）** |
+| **`0x60–0x7F`** | 签名（PQC） | `0x60 ML-DSA-65`（✅ 已实现，**仅 `sign-pqc` feature 构建**；未启用时明确拒绝）· `0x61 ML-DSA-87`（预留）· **`0x62` 国密 PQC 签名（预留）** |
 | **`0x80–0x9F`** | KEM | `0x80 X25519` · `0x81 ML-KEM-768` · `0x82 ML-KEM-1024` · **`0x83` 国密 PQC KEM（预留）** |
 | **`0xA0–0xAF`** | 混合 | `0xA0 X25519+ML-KEM-768` · `0xA1 SM2+ML-KEM-768` · **`0xA2` 国密 PQC 混合（预留）** |
 
@@ -1179,6 +1179,14 @@ amberice pack --meta pkg.sml out.ambr api-docs.smlex
 2. **哈希统一 32 B**：`SHA-256` / `SM3` / `BLAKE3` 摘要都是 32 B ⇒ 段头 `sha256:32` 不变长，选哪个由 manifest 的 `hash_id` 决定。组内**所有预留号**将来也必须产出 32 B：若新算法摘要长度不同，那不是换个实现就能了事，要新开段布局（`fmt` 升级），不能挤进现有 32 B 字段；
 3. **混合必须显式编号**：不允许「两个算法字段隐式拼起来」，否则验签时说不清「哪些字节是谁签的」；
 4. **多签名 = 数组，且全部必须通过**（D36）：若允许「任一通过」，抗量子那一路失效也无人发现。
+   双签写端固定顺序 `[0x40 Ed25519, 0x60 ML-DSA-65]`；读端不依赖顺序，但**每一路都必须验过**，
+   同一层重复 `algo` 同样拒绝。未启用 `sign-pqc` 的构建遇到 `0x60` 明确失败，不跳过、不降级、
+   不把缺一路当成已验签。
+
+**`0x60 ML-DSA-65`（FIPS 204，可选 `sign-pqc`）**：签名 3309 B、公钥 1952 B；使用 **pure ML-DSA
+（不预哈希）、空 context、确定性签名（`rnd = 0`）**。密钥由调用方 32 B 种子派生（`ML-DSA.KeyGen_internal`），
+不依赖 OS 熵；验签是纯计算，长度不符 / 非法编码一律拒绝。`0x33` / `0x34` 哈希、国密 PQC 签名
+`0x42` / `0x62`、`0x61 ML-DSA-87`、KEM 与混合加密均**仍为预留**，本构建读到本地位显式拒绝。
 
 ### 20.2 配置形态（manifest 内）
 
@@ -1191,9 +1199,15 @@ crypto {
 }
 ```
 
-- `sig` 是**数组**（可多个，**全部验过**才算通过）；
+- `sig` 是**数组**（可多个，**全部验过**才算通过）；双签固定写 `[ 0x40 0x60 ]`，每层签名对象仍包含
+  `author_pqc`（见 §21.1b F），Ed25519-only 层不写该字段；
 - `kem` 是**单个**（首个成功即用）；
-- 量子迁移只是**换编号**，不动结构 ⇒ 这是「算法敏捷」的全部内容。
+- 量子迁移只是**换编号**，不动结构 ⇒ 这是「算法敏捷」的全部内容；
+- `0x60` 只在 `sign-pqc` 构建里可用；`sign` 或更小子集遇到它必须报错，绝不静默当作未签名。
+- **升级路径**：现有 Ed25519-only 链要带 0x60，只能用 `compact_dual` 重写为 1 层双签；
+  `append_layer` 遇到含 0x60 的链、`append_layer_dual` 遇到 author / author_pqc 与上一层不一致
+  都在写盘前明确拒绝，避免产出「写成功但 `verify` 必失败」的文件。重写丢弃历史，旧 `--trust`
+  锚点需重建。
 
 ### 20.3 分组命名空间与预留编号（2026-11-13）
 
@@ -1347,7 +1361,8 @@ T   = magic "SMLTRLR1"(8) ‖ layer_count u32 ‖ last_layer_off u64 ‖ head_ha
 layer {
   index: 3
   prev_hash: "…64 hex…"      // 首层全 0；其余 = H(上一层的 canonical 字节)
-  author: "…64 hex…"         // Ed25519 公钥（§20 的 0x40）
+  author: "…64 hex…"         // Ed25519 公钥（§20 的 0x40），双签时仍是作者公钥，不改变长
+  author_pqc: [ { algo: 96  bytes: "…3904 hex…" } ]   // 可选：仅 PQC 层写入，位置固定（见 F）
   patch: { … }               // 可选：本层要合并进当前值的对象
   delegation { from sig max_index }   // 可选：换钥授权（D16）
   sig: [ { algo: 64  bytes: "…hex…" } ]   // 数组，全部必须通过（D36）
@@ -1386,6 +1401,33 @@ layer {
 - `swapping_the_base_document_is_detected`：只改基文档区 1 字节（层区一字不动），
   `verify` 与 `verify_chain` 都必须失败且**点名 `base_hash`**；
 - `compact_changes_the_head`：合并换了基文档 ⇒ 链头必须变，旧 `--trust` 锚点正确失效。
+
+**F · 后量子签名 `0x60`（用户 2026-12-17 定，仅 `sign-pqc` 构建）**
+
+- `Layer` 增可选 `author_pqc`：数组，元素形状与 `sig[]` 同构 —— `{ algo: <u8>, bytes: "<hex>" }`。
+  当前只认 `algo = 0x60` / `bytes = 1952 B`；`to_value` 中固定插在 **`base_hash` 之后、`patch` 之前**，
+  与 `author` 一样进入 `signed_text()`，因而也进入 `canonical_bytes()` / `prev_hash` / 链头。
+  解析时校验十六进制形状；未知字段仍忽略，但 PQC 层缺 `author_pqc` 一律验签失败。
+- **Ed25519-only 层不写 `author_pqc` 字段**：字节快照钉在 `tests/pqc/ed_only_snapshot.txt`，
+  旧文件的 `signed_text` / `canonical_bytes` / `prev_hash` / `head_hash` 完全不变。
+- 写端双签固定顺序 `[0x40, 0x60]`；读端按 `algo` 分派后各自构造验证器，两路全过才算该层通过。
+  签名必须精确 64 B / 3309 B，公钥必须精确 32 B / 1952 B；空签名、截断、超长、非法十六进制、
+  重复 `algo`、未实现/预留 `algo`、公钥与签名集合不一致都明确失败。
+- `0x60` 是**附加**签名而非替换：含 `author_pqc` 的层必须同时有 0x40 与 0x60 两路签名。
+  `sign` feature 但未开 `sign-pqc` 的构建遇到 0x60 报「算法未实现」；无 `sign` feature 的
+  `verify_chain` 只做结构检查，但会在报告里列出每层算法并对未知/预留号给出明确失败。
+  `load` 不是验签路径，能 load 不等于已验证。
+- **本批不实现 PQC delegation v2**：含 0x60 的链若 `author` 或 `author_pqc` 变化，即便带着
+  Ed25519 delegation 也必须失败并提示「PQC 换钥需要 delegation v2 / 本构建不支持」。
+  含 0x60 的链 `compact` / `migrate` 必须给双密钥重签，禁止单 Ed25519 密钥静默降级。
+- **写端 fail-closed**：`append_layer` 遇已含 0x60 的链、`append_layer_dual` 遇换钥
+  （author / author_pqc 与上一层不一致）都在签名落盘前拒绝。**现有 Ed25519 链升级双签只能走
+  `compact_dual`**：重写为 1 层双签、历史丢弃、旧 `--trust` 锚点需重建。
+- **结构档的措辞**：`verify_chain` 从不验签，算法行一律标「未验签」（0x60 在未开 `sign-pqc` 时
+  另标「本构建未实现」），并提示完整验签用 `amberice verify` / `sign::verify`；其 `ok` 只反映
+  结构，不因 0x60 未验签而变成结构错。
+- 密码学实现用 RustCrypto `ml-dsa 0.1.3`（Apache-2.0 OR MIT，OSV clean，2026-12-17 查），
+  经 `src/sign_pqc.rs` 薄封装隔离；上层只见 amberice 类型与 `SignError`，不接触上游类型。
 
 ⚠️ **格式变更的代价**：读层记录时 `base_hash` 缺失一律按 `Missing("base_hash")` 拒收，
 不静默降级成旧格式。本项目 `publish = false`、没有需要兼容的历史签名文件，故选择

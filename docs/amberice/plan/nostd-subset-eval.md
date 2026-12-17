@@ -210,6 +210,9 @@ cargo tree -p amberice --features sign,compress,crypto,mmap
 | 两开关同开 | `cargo build -p amberice --features no_std` | 只报一条 `compile_error!`（提示加 `--no-default-features`） |
 | 子集 + 签名 + 加密（宿主） | `cargo build -p amberice --no-default-features --features no_std,sign,crypto` | 通过 |
 | 子集 + 签名 + 加密（裸机） | 同上 + `allow-32bit --target thumbv7em-none-eabi` | 通过 |
+| 子集 + 后量子签名（宿主） | `cargo test -p amberice --no-default-features --features no_std,sign-pqc` | **93 passed / 0 failed** |
+| 子集 + 后量子签名（Cortex-M7） | `cargo build -p amberice --no-default-features --features no_std,allow-32bit,sign-pqc --target thumbv7em-none-eabi` | 通过 |
+| 子集 + 后量子签名（Cortex-M0） | 同上换 `thumbv6m-none-eabi` | 通过 |
 | 与不可用依赖组合 | `--features no_std,compress`（同理 `mmap`） | 报 `compile_error!`，说明为何不支持 |
 | 默认档零回归 | `cargo test -p amberice --no-fail-fast` | 全绿 |
 | **no_std 档运行时（宿主）** | `cargo test -p amberice --no-default-features --features no_std` | **88 passed / 0 failed**（19 个套件；`roundtrip` / `store` / `dir` / `layers` / `hostile_chain` / `unsigned` / `user_segment` / `frames` / `source` 都真跑） |
@@ -222,6 +225,11 @@ cargo tree -p amberice --features sign,compress,crypto,mmap
 | no_std 档跑纯解压测试 | `cargo test -p amberice --no-default-features --features no_std,compress-pure` | **93 passed / 0 failed** |
 | 全可选档 | `cargo test -p amberice --features sign,compress,crypto,mmap` | 全绿 |
 | 下游 | `cargo test -p sml-value` / `-p swsml` / `-p smlite -p eclog-rs -p amberice-ffi -p smldb` | 全绿 |
+
+`sign-pqc`（0x60 ML-DSA-65）沿用同一条路：`ml-dsa 0.1.3` 用 `default-features = false` 关掉
+`getrandom` / `pkcs8` / `alloc`；密钥由调用方 32 B 种子派生，签名为确定性 pure ML-DSA + 空 context，
+验签为纯计算，依赖树里没有 `getrandom`。两个裸机目标均编过；**栈峰值与代码体积尚未逐项测量**，
+上板前需按具体芯片再核一次 RAM / Flash 预算。
 
 为什么 no_std 档能跑测试：测试二进制本身是 std 的，`#![no_std]` 只作用于被链接的库，
 所以在宿主上 `cargo test --no-default-features --features no_std` 走的是**子集的真实代码路径**。
