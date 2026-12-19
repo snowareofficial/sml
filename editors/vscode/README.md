@@ -20,6 +20,28 @@
 | **自检** | 悬浮 / 跳转 / 高亮「没反应」时，右键「SML: 自检」：把扩展版本、**包内解析器指纹**、命令注册、语言模式、文档校验结果、光标下的词能不能跳转 —— 逐条写进「输出 → SML」 |
 | **格式化** | 按 SML 规范重排（解析 → 序列化），解析失败时不改动文件 |
 | **最新标准** | Edition 版本集（`50 "camelia" dev` / 代号 / `v1`–`v4`）、20 个特性（含带域 `type.featag` / `lex.ident` / `type.weak`）、featag（`!name` / `name[值]` / `-> 落点` / `from-featag`）、weak\* 三兄弟与 `.smlex` profile：高亮、补全、悬停、profile 发现与 `hints` 词表。边界见下节 |
+| **SMLite（`.smlite`）** | 独立纯数据语言模式：专属语法高亮、诊断与基础补全；不共用 SML 的契约 / 指令 / 文档特性。详见下节 |
+
+## SMLite（`.smlite`）支持
+
+`.smlite` 是**独立于 SML 的语言模式**（`languageId = smlite`），对应 Rust 的
+`smlite` crate（纯数据子集）。它不复用 `js/sml.mjs`，也不复用 SML 的 provider /
+诊断集合 / 命令；两套语言在同一扩展里互不干扰。
+
+- **支持**：隐式顶层对象（`key: value`、顶层 `key { ... }`）、显式 `{ }`、数组、
+  裸词、引号串（`\\ " \n \t \r \0 \uXXXX`）、`#` 行注释、可选逗号；
+  `true` / `false` / `null`、i64 整数（精确取值）、浮点数；深度上限 128。
+- **编辑器能力**：独立 TextMate 语法（注释 / 字符串 / 数字 / 关键字 / 键 / 裸词 / 标点）、
+  独立诊断集合（`smlite.diagnostics.enabled`，默认开启）、基础补全
+  （`true` / `false` / `null` + 本文档出现过的键 + `key:` / `{ }` / `[ ]` 简单片段）。
+- **与 SML 的差异**：没有 `@` 指令、契约、片段、`include`、featag、weak、`.smlex` 文档特性；
+  重复键是**后者覆盖前者并保留首次位置**（SML 会提升为数组）；显式 `{ }` 内必须写 `key: value`，
+  只有顶层隐式对象允许 `key { ... }` 无冒号。
+- **已知限制**：不提供悬浮说明、跳转、格式化、特殊颜色或自检；诊断只报第一条错误，
+  消息为稳定 `kind` + 字节位置；报错行列按 UTF-8 字节偏移换算成 VS Code 的 UTF-16 列，
+  中文 / emoji 文档与 Rust 的 `ParseError::pos` 口径一致。
+- **对拍**：`rust/smlite/tests/fixtures/smlite-cases.json`（41 例）由 Rust 集成测试与
+  `scripts/_verify_smlite.mjs` 共同读取，逐例比对值、错误 `kind`、字节位置与行列。
 
 ## 最新标准的适配边界
 
@@ -192,11 +214,16 @@ SML 语法小、解析器（`js/sml.mjs`）零依赖且可直接 import，进程
 ```
 editors/vscode/
 ├── package.json                      # 扩展清单（语言/语法/配置贡献点）
-├── language-configuration.json       # 注释、括号、缩进、折叠
-├── syntaxes/sml.tmLanguage.json      # TextMate 语法（高亮，声明式）
+├── language-configuration.json       # SML 注释、括号、缩进、折叠
+├── language-configuration.smlite.json # SMLite 独立语言配置（仅 # 与 {} / []）
+├── syntaxes/
+│   ├── sml.tmLanguage.json           # SML TextMate 语法（高亮，声明式）
+│   └── smlite.tmLanguage.json        # SMLite TextMate 语法
 └── src/
-    ├── extension.js                  # 诊断 / 补全 / 悬浮 / 格式化
-    └── sml-parse.mjs                 # 桥接层：复用 ../../../js/sml.mjs
+    ├── extension.js                  # SML 诊断 / 补全 / 悬浮 / 格式化 + SMLite 接入
+    ├── sml-parse.mjs                 # SML 桥接层：复用 ../../../js/sml.mjs
+    ├── smlite.js                     # SMLite 独立诊断 / 补全
+    └── smlite-parse.mjs              # SMLite JS 端口（对齐 rust/smlite/src/parse.rs）
 ```
 
 桥接层直接复用仓库的 JS 实现，保证**插件与语言实现行为一致**：

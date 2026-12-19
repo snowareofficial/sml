@@ -19,6 +19,32 @@ Provides editing support for [SML](../../README.md) (SNOWARE Markup Language).
 | **Spotlight highlight** | select a word → right-click "SML: 特别高亮选中词（当前工作区）": lights up **every occurrence in the workspace** (status bar shows N matches / M files; click it or re-run on the same word to clear) |
 | **Formatting** | reformat per SML spec (parse → serialize); no change if parse fails |
 | **Current standard** | Editions (`50 "camelia" dev` / codename / `v1`–`v4`), all 20 features (including namespaced `type.featag` / `lex.ident` / `type.weak`), featag (`!name` / `name[value]` / `-> target` / `from-featag`), the weak\* family and `.smlex` profiles: highlighting, completion, hover, profile discovery and `hints` word lists. See the boundary below |
+| **SMLite (`.smlite`)** | A separate pure-data language mode: its own highlighting, diagnostics and basic completion; no SML contracts / directives / document features. See below |
+
+## SMLite (`.smlite`) support
+
+`.smlite` is a **language mode independent of SML** (`languageId = smlite`) matching the
+Rust `smlite` crate (the pure-data subset). It does not reuse `js/sml.mjs`, nor the SML
+providers / diagnostic collection / commands — the two languages do not interfere.
+
+- **Supported**: implicit top-level objects (`key: value`, top-level `key { ... }`), explicit
+  `{ }`, arrays, bare words, quoted strings (`\\ " \n \t \r \0 \uXXXX`), `#` line comments,
+  optional commas; `true` / `false` / `null`, exact i64 integers, floats; depth limit 128.
+- **Editor features**: a dedicated TextMate grammar (comments / strings / numbers / keywords /
+  keys / bare words / punctuation), a separate diagnostic collection (`smlite.diagnostics.enabled`,
+  on by default), and basic completion (`true` / `false` / `null` + keys already in the document
+  + simple `key:` / `{ }` / `[ ]` snippets).
+- **Differences from SML**: no `@` directives, contracts, fragments, `include`, featag, weak
+  declarations or `.smlex` document features; duplicate keys are **last-wins at the first
+  position** (SML promotes them to an array); explicit `{ }` requires `key: value` — only a
+  top-level implicit object allows `key { ... }` without a colon.
+- **Known limits**: no hover, go-to-definition, formatting, special colors or self-check;
+  diagnostics report only the first error, with a stable `kind` and byte position; line/column
+  is converted from the UTF-8 byte offset to VS Code's UTF-16 columns, so documents with
+  Chinese / emoji match Rust's `ParseError::pos` semantics.
+- **Cross-check**: `rust/smlite/tests/fixtures/smlite-cases.json` (41 cases) is read by both the
+  Rust integration test and `scripts/_verify_smlite.mjs`, comparing value, error `kind`, byte
+  position and line/column case by case.
 
 ## Scope of the current-standard support
 
@@ -191,11 +217,16 @@ towards the totals and get painted from the cache when opened.
 ```
 editors/vscode/
 ├── package.json                      # extension manifest (language/grammar/config contributions)
-├── language-configuration.json       # comments, brackets, indentation, folding
-├── syntaxes/sml.tmLanguage.json      # TextMate grammar (highlighting, declarative)
+├── language-configuration.json       # SML comments, brackets, indentation, folding
+├── language-configuration.smlite.json # SMLite config (# comment and {} / [] only)
+├── syntaxes/
+│   ├── sml.tmLanguage.json           # SML TextMate grammar (highlighting, declarative)
+│   └── smlite.tmLanguage.json        # SMLite TextMate grammar
 └── src/
-    ├── extension.js                  # diagnostics / completion / hover / formatting
-    └── sml-parse.mjs                 # bridge layer: reuses ../../../js/sml.mjs
+    ├── extension.js                  # SML diagnostics / completion / hover / formatting + SMLite hookup
+    ├── sml-parse.mjs                 # SML bridge layer: reuses ../../../js/sml.mjs
+    ├── smlite.js                     # SMLite diagnostics / completion
+    └── smlite-parse.mjs              # SMLite JS port (aligned with rust/smlite/src/parse.rs)
 ```
 
 The bridge layer reuses the repo's JS implementation so the **extension and the
