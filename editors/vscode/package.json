@@ -29,7 +29,9 @@
     "onLanguage:sml",
     "workspaceContains:**/*.sml",
     "workspaceContains:**/*.swl",
-    "workspaceContains:**/*.smlex"
+    "workspaceContains:**/*.smlex",
+    "onLanguage:smlite",
+    "workspaceContains:**/*.smlite"
   ],
   "contributes": {
     "commands": [
@@ -79,6 +81,17 @@
           ".smlex"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "smlite",
+        "aliases": [
+          "SMLite",
+          "smlite"
+        ],
+        "extensions": [
+          ".smlite"
+        ],
+        "configuration": "./language-configuration.smlite.json"
       }
     ],
     "grammars": [
@@ -86,6 +99,11 @@
         "language": "sml",
         "scopeName": "source.sml",
         "path": "./syntaxes/sml.tmLanguage.json"
+      },
+      {
+        "language": "smlite",
+        "scopeName": "source.smlite",
+        "path": "./syntaxes/smlite.tmLanguage.json"
       }
     ],
     "iconThemes": [
@@ -108,6 +126,13 @@
           "strings": true
         },
         "editor.tabCompletion": "on"
+      },
+      "[smlite]": {
+        "editor.quickSuggestions": {
+          "other": true,
+          "comments": false,
+          "strings": false
+        }
       }
     },
     "menus": {
@@ -141,6 +166,11 @@
           "type": "boolean",
           "default": true,
           "description": "%sml.diagnostics.enabled.description%"
+        },
+        "smlite.diagnostics.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "%smlite.diagnostics.enabled.description%"
         },
         "sml.highlight.mode": {
           "type": "string",

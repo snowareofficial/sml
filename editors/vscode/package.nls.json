@@ -11,6 +11,7 @@
   "sml.iconThemes.smlIcons": "SML Icons（仅 .sml）",
   "sml.iconThemes.smlIconsSeti": "SML Icons + Seti（其他文件沿用 Seti 图标）",
   "sml.diagnostics.enabled.description": "编辑 .sml 文件时实时显示解析错误",
+  "smlite.diagnostics.enabled.description": "编辑 .smlite 文件时实时显示解析错误",
   "sml.highlight.mode.description": "高亮强度：full=全部；minimal=只保留注释/字符串/数字；off=全部关闭",
   "sml.highlight.configFile.description": "自定义高亮配置文件路径（相对工作区根目录），不存在时静默跳过",
   "sml.specialHighlight.include.description": "「特别高亮」的搜索范围（glob；默认只搜 .sml，遵循 files.exclude）",

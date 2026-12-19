@@ -1,0 +1,68 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "SMLite",
+  "scopeName": "source.smlite",
+  "fileTypes": ["smlite"],
+  "comment": "SML 纯数据子集的独立语法：# 行注释、引号串（含转义）、true/false/null、数字、键（key: 与顶层 key {）、裸词值、{ } [ ] : ,。不含 SML 的 @ 指令、契约、片段、featag、weak 等文档特性。",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#key" },
+    { "include": "#string" },
+    { "include": "#constant" },
+    { "include": "#number" },
+    { "include": "#bare" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.number-sign.smlite",
+      "match": "#.*$"
+    },
+    "key": {
+      "comment": "键名：key: 与顶层 key { 两种写法；引号键与中文键同样识别。键规则先于字符串规则，冒号留给 punctuation。",
+      "patterns": [
+        {
+          "name": "variable.other.member.smlite",
+          "match": "(\"(?:\\\\.|[^\"\\\\])*\")(?=\\s*:)"
+        },
+        {
+          "name": "variable.other.member.smlite",
+          "match": "([A-Za-z_\\u4e00-\\u9fa5][\\w.\\-\\u4e00-\\u9fa5]*)(?=\\s*:)"
+        },
+        {
+          "name": "variable.other.member.smlite",
+          "match": "^\\s*([A-Za-z_\\u4e00-\\u9fa5][\\w.\\-\\u4e00-\\u9fa5]*)(?=\\s*\\{)"
+        }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.smlite",
+      "begin": "\"",
+      "end": "(?<!\\\\)\"",
+      "patterns": [
+        { "name": "constant.character.escape.smlite", "match": "\\\\(?:[\\\\\"ntr0]|u[0-9A-Fa-f]{4})" }
+      ]
+    },
+    "constant": {
+      "name": "constant.language.smlite",
+      "match": "(?<![\\w])(true|false|null)(?![\\w])"
+    },
+    "number": {
+      "comment": "数字：裸词中的 -1 不被切出（前后单词字符 / 点 / 连字符均排除）。",
+      "name": "constant.numeric.smlite",
+      "match": "(?<![\\w.\\-])([+-]?(?:\\d+\\.\\d*(?:[eE][+-]?\\d+)?|\\.\\d+(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+|\\d+))(?![\\w.\\-])"
+    },
+    "bare": {
+      "name": "string.unquoted.smlite",
+      "match": "[A-Za-z_\\u4e00-\\u9fa5][\\w.\\-\\u4e00-\\u9fa5]*"
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.separator.key-value.smlite", "match": ":" },
+        { "name": "punctuation.separator.comma.smlite", "match": "," },
+        { "name": "punctuation.definition.block.smlite", "match": "[{}]" },
+        { "name": "punctuation.definition.array.smlite", "match": "[\\[\\]]" }
+      ]
+    }
+  }
+}

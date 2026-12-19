@@ -11,6 +11,7 @@
   "sml.iconThemes.smlIcons": "SML Icons (.sml only)",
   "sml.iconThemes.smlIconsSeti": "SML Icons + Seti (other files keep Seti icons)",
   "sml.diagnostics.enabled.description": "Show parse errors live while editing .sml files",
+  "smlite.diagnostics.enabled.description": "Show parse errors live while editing .smlite files",
   "sml.highlight.mode.description": "Highlight intensity: full=everything; minimal=only comments/strings/numbers; off=disabled",
   "sml.highlight.configFile.description": "Path to the custom highlight config file (relative to workspace root); silently skipped if missing",
   "sml.specialHighlight.include.description": "Search scope for the spotlight (glob; defaults to .sml only, respects files.exclude)",
