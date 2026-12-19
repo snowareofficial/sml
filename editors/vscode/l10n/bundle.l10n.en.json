@@ -131,6 +131,7 @@
   "只挑指定顶层键并入，避免整文件 copy": "Only pull the specified top-level keys in, avoiding copying the whole file",
   "只由 `@weakdoc` 显式挂载，不按 applies_to 自动挂。": "Attached only by an explicit `@weakdoc`; `applies_to` never attaches it automatically.",
   "只能由 featag 落点写入（需 type.featag，Rust 单端）": "Only a featag target may write this key (needs type.featag, Rust only)",
+  "单引号 / 三引号字符串族（opt-in，不进版本集；五端已实现）": "Single-quote / triple-quote string family (opt-in, not part of the edition set; implemented on all five ends)",
   "可选：一句话说明，编辑器悬停时显示": "Optional: one-line description shown on hover",
   "可选：只读检查清单（工具侧 --lint 执行）": "Optional: read-only check list (run by the tool's --lint)",
   "可选：按后端分块的生成参数": "Optional: per-backend generation arguments",
