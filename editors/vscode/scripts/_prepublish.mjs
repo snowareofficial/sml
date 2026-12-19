@@ -28,6 +28,7 @@ const steps = [
   // `@weakdoc` 找不到 profile 的提示（`W-CLI-001`）：起真的 LSP 进程走 stdio，
   // 断言「缺 ⇒ 发 Information」「有 ⇒ 零提示」「语法错仍是 Error」三件事。
   ["`@weakdoc` 提示（LSP 真进程）", "../lsp/_verify_diagnostics.mjs"],
+  ["blockly 方块树视图（数据层 / 状态机 / 集成）", "scripts/_verify_blockly.mjs"],
 ];
 
 // showcase.sml 必须在扩展诊断所用的 JS 引擎上零错误解析
