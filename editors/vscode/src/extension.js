@@ -41,6 +41,10 @@ const L = vscode.l10n && typeof vscode.l10n.t === "function"
 const INSERT_SNIPPET = 2; // InsertTextFormat.Snippet
 const INSERT_PLAIN = 1;   // InsertTextFormat.PlainText
 
+// smlite 是独立语言：诊断 collection / provider 全部由 smlite.js 自行注册，
+// 不复用 SML 的 ensureSml / collection / 命令；这里只注入已有常量与 L/CK。
+const { activateSmlite } = require("./smlite.js");
+
 /// 取 `CompletionItemKind` 的成员；枚举被移除时退化为 fallback（0 = Text，仅图标不同，不影响功能）
 function CK(name, fallback) {
   const e = vscode.CompletionItemKind;
@@ -1714,6 +1718,9 @@ function activate(context) {
 
   suggestIconTheme(context);
   initIconThemeCommand(context);
+
+  // —— smlite（.smlite）：独立诊断 + 基础补全，不经过上面任何 SML 代码路径 ——
+  activateSmlite(context, { L, CK, INSERT_SNIPPET, INSERT_PLAIN });
 }
 
 // 文件图标主题需用户选择才生效，故首次激活时询问一次（可永久关闭提示）
