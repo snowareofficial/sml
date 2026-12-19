@@ -30,7 +30,7 @@ if (fs.existsSync('.vscodeignore')) {
 }
 
 // —— ② 取源码里所有 `L("…")` 字面量（运行时值，`\n` 已展开） ——
-const files = ['src/extension.js', 'src/highlight.js', 'src/special-highlight.js'];
+const files = ['src/extension.js', 'src/highlight.js', 'src/special-highlight.js', 'src/smlite.js'];
 const re = /L\(\s*"((?:[^"\\]|\\.)*)"/g;
 const srcKeys = new Set();
 for (const f of files) {

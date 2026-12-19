@@ -159,5 +159,83 @@ console.log(`  片段名 声明=${fragDecl} 调用=${fragCall} ${fragDecl !== fr
 console.log(`  类型名 声明=${typeDecl} ${typeDecl === declScope ? "OK(与契约名同类)" : "WARN"}`);
 if (declScope === callScope || fragDecl === fragCall) fail++;
 
+// ---------------------------------------------------------------------------
+// smlite：独立语言 / 语法 / 贡献点检查。原有 SML 断言全部保留，下面只新增。
+// ---------------------------------------------------------------------------
+const ck = (ok, label, extra = "") => {
+  if (!ok) fail++;
+  console.log(`  ${ok ? "ok  " : "FAIL"}  ${label}${extra ? "  " + extra : ""}`);
+};
+console.log("\n--- smlite ---");
+
+const sg = JSON.parse(readFileSync(join(HERE, "..", "syntaxes", "smlite.tmLanguage.json"), "utf-8"));
+const sr = sg.repository;
+ck(sg.scopeName === "source.smlite", "scopeName = source.smlite", sg.scopeName);
+ck(Array.isArray(sg.fileTypes) && sg.fileTypes.includes("smlite"), "fileTypes 含 smlite");
+
+// 只检查正则本体：注释里出现「weak 等文档特性」这类说明文字不算违规。
+const regexTexts = [];
+const collectRegexes = (node) => {
+  if (!node || typeof node !== "object") return;
+  for (const [k, v] of Object.entries(node)) {
+    if (["match", "begin", "end"].includes(k) && typeof v === "string") regexTexts.push(v);
+    else if (k !== "comment") collectRegexes(v);
+  }
+};
+collectRegexes(sg);
+const allRegex = regexTexts.join("\n");
+for (const banned of ["@", "&", "/\\*", "\\\\*", "_\\*"]) {
+  ck(!allRegex.includes(banned), `smlite 正则不含 SML 特性 ${banned}`);
+}
+for (const key of ["contract-block", "directive", "fragment-ref", "featag", "weakdoc", "envvar"]) {
+  ck(!(key in sr), `smlite 无 SML 规则 ${key}`);
+}
+
+ck(sr.comment.name === "comment.line.number-sign.smlite", "# 行注释 scope", sr.comment.name);
+ck(sr.string.name === "string.quoted.double.smlite", "引号串 scope", sr.string.name);
+ck(sr.string.patterns[0].name === "constant.character.escape.smlite", "转义 scope", sr.string.patterns[0].name);
+ck(sr.constant.match.includes("true|false|null"), "true/false/null 常量规则");
+ck(sr.number.match.includes("[eE]"), "数字规则含科学计数");
+ck(sr.key.patterns.every((p) => p.name === "variable.other.member.smlite"), "key: / 顶层 key { / 引号键同为键 scope");
+ck(sr.bare.name === "string.unquoted.smlite", "裸词 scope", sr.bare.name);
+const pn = sr.punctuation.patterns.map((p) => p.name).join(" ");
+ck(pn.includes("key-value") && pn.includes("comma") && pn.includes("block") && pn.includes("array"),
+  "标点 scope 覆盖 : , { } [ ]");
+
+const re = (s) => new RegExp(s);
+const hit = (r, s) => r.exec(s);
+ck(!!hit(re(sr.comment.match), "# note: 1"), "# 注释命中");
+ck(!!hit(re(sr.key.patterns[0].match), '"名字": 1'), "引号键命中");
+ck(!!hit(re(sr.key.patterns[1].match), "名称: 1"), "中文裸键命中");
+ck(!!hit(re(sr.key.patterns[2].match), "  group {"), "顶层 key { 命中");
+ck(!!hit(re(sr.constant.match), "v: true"), "true 命中常量");
+ck(!hit(re(sr.constant.match), "v: maybe"), "maybe 不命中常量");
+ck(!!hit(re(sr.number.match), "x: 1.5") && !!hit(re(sr.number.match), "x: 1e10"), "浮点与科学计数命中数字");
+ck(!hit(re(sr.number.match), "x: cn-north-1"), "裸词里的 -1 不切数字");
+ck(!!hit(re(sr.string.patterns[0].match), '"a\\u0041"'), "\\uXXXX 命中转义");
+ck(!!hit(re(sr.bare.match), "hello-world"), "裸词命中");
+ck(!hit(re(sr.bare.match), "123"), "纯数字不落裸词规则");
+
+const pkg = JSON.parse(readFileSync(join(HERE, "..", "package.json"), "utf-8"));
+const lang = pkg.contributes.languages.find((l) => l.id === "smlite");
+ck(!!lang && lang.aliases.includes("SMLite") && JSON.stringify(lang.extensions) === '[".smlite"]',
+  "languages 注册 smlite / .smlite");
+ck(lang && lang.configuration === "./language-configuration.smlite.json", "smlite 独立语言配置");
+const gr = pkg.contributes.grammars.find((g) => g.language === "smlite");
+ck(!!gr && gr.scopeName === "source.smlite" && gr.path === "./syntaxes/smlite.tmLanguage.json",
+  "grammars 注册 source.smlite");
+for (const ev of ["onLanguage:smlite", "workspaceContains:**/*.smlite"]) {
+  ck(pkg.activationEvents.includes(ev), `activationEvents 含 ${ev}`);
+}
+const defs = pkg.contributes.configurationDefaults["[smlite]"];
+ck(!!defs && !("editor.tabCompletion" in defs) && !JSON.stringify(defs).includes("@"),
+  "[smlite] 默认项不套用 SML 契约补全设置");
+const prop = pkg.contributes.configuration.properties["smlite.diagnostics.enabled"];
+ck(!!prop && prop.type === "boolean" && prop.default === true, "smlite.diagnostics.enabled 配置存在");
+const lc = JSON.parse(readFileSync(join(HERE, "..", "language-configuration.smlite.json"), "utf-8"));
+ck(lc.comments.lineComment === "#" && !("blockComment" in lc.comments), "语言配置只有 # 行注释");
+ck(JSON.stringify(lc.brackets) === JSON.stringify([["{", "}"], ["[", "]"]]),
+  "括号配对仅 {} / []");
+
 console.log(fail === 0 ? "\nALL PASS" : `\n${fail} FAILED`);
 process.exit(fail ? 1 : 0);

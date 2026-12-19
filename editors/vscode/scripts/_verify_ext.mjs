@@ -355,7 +355,7 @@ try {
 }
 
 // —— 新增模块的语法闸门（node --check：不执行、只解析）——
-for (const f of ["src/special-highlight.js", "src/highlight.js", "src/extension.js"]) {
+for (const f of ["src/special-highlight.js", "src/highlight.js", "src/extension.js", "src/smlite.js"]) {
   const r = spawnSync(process.execPath, ["--check", f], { encoding: "utf-8" });
   check(r.status === 0, `语法检查 ${f}`, r.status === 0 ? "" : (r.stderr || "").split("\n")[0]);
 }

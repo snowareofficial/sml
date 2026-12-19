@@ -32,7 +32,10 @@ class Range { constructor(a, b, c, d) { if (a instanceof Position) { this.start 
 class Uri { constructor(p) { this.fsPath = p; this.scheme = "file"; } static file(p) { return new Uri(p); } toString() { return "file:///" + String(this.fsPath).replace(/\\/g, "/"); } }
 class MarkdownString { constructor(v) { this.value = v; } }
 
-const registered = { providers: 0, commands: [], completion: null };
+const registered = { providers: 0, commands: [], completion: null, completions: [], smliteCompletion: null };
+const collections = new Map();       // 按 name 取 diagnostic collection（sml / smlite 必须隔离）
+const listeners = { open: [], change: [], save: [], close: [] };
+const configValues = new Map();      // 手动开关 smlite.diagnostics.enabled
 const updates = [];   // 记录对设置的写入（用来断言「图标主题不会被切成仅 .sml 那个」）
 const context = {
   subscriptions: { push: (...x) => x.length },
@@ -73,11 +76,17 @@ const vscode = {
     textDocuments: [],
     // 记录 update 调用：图标主题那条断言全靠它（见下）
     getConfiguration: (section) => ({
-      get: (k, d) => (section === "workbench" && k === "iconTheme" ? "" : d),
+      get: (k, d) => {
+        const full = `${section}.${k}`;
+        if (configValues.has(full)) return configValues.get(full);
+        return section === "workbench" && k === "iconTheme" ? "" : d;
+      },
       update: async (k, v) => { updates.push([`${section}.${k}`, v]); },
     }),
-    onDidOpenTextDocument: Disposable, onDidChangeTextDocument: Disposable,
-    onDidSaveTextDocument: Disposable, onDidCloseTextDocument: Disposable,
+    onDidOpenTextDocument: (fn) => { listeners.open.push(fn); return Disposable(); },
+    onDidChangeTextDocument: (fn) => { listeners.change.push(fn); return Disposable(); },
+    onDidSaveTextDocument: (fn) => { listeners.save.push(fn); return Disposable(); },
+    onDidCloseTextDocument: (fn) => { listeners.close.push(fn); return Disposable(); },
     onDidChangeConfiguration: Disposable, onDidChangeWorkspaceFolders: Disposable,
     findFiles: async () => [],
     fs: { readFile: async () => Buffer.from("") },
@@ -100,10 +109,23 @@ const vscode = {
     withProgress: async (o, fn) => fn({ report() {} }),
   },
   languages: {
-    createDiagnosticCollection: () => ({ set() {}, delete() {}, clear() {}, dispose() {} }),
+    createDiagnosticCollection: (name) => {
+      const c = {
+        name,
+        data: new Map(),
+        set(u, ds) { this.data.set(String(u), ds); },
+        delete(u) { this.data.delete(String(u)); },
+        clear() { this.data.clear(); },
+        dispose() {},
+      };
+      collections.set(name, c);
+      return c;
+    },
     registerCompletionItemProvider: (sel, provider) => {
       registered.providers++;
-      registered.completion = provider;
+      registered.completions.push([sel, provider]);
+      if (sel.language === "sml") registered.completion = provider;
+      if (sel.language === "smlite") registered.smliteCompletion = provider;
       return Disposable();
     },
     registerHoverProvider: () => { registered.providers++; return Disposable(); },
@@ -136,7 +158,11 @@ try {
   err = e;
 }
 check(err === null, "activate() 不抛异常", err ? String(err && err.message) : "");
-check(registered.providers === 4, "注册了 4 个 provider（补全/悬浮/跳转/格式化）", `实际 ${registered.providers}`);
+check(registered.providers === 5, "注册了 5 个 provider（4 个 SML + 1 个 smlite 补全）", `实际 ${registered.providers}`);
+check(registered.completions.some(([s]) => s.language === "sml" && s.scheme === "file"),
+  "SML 补全 provider 选择器未变");
+check(registered.completions.some(([s]) => s.language === "smlite" && s.scheme === "file"),
+  "smlite 补全 provider 独立注册");
 for (const id of ["sml.selfCheck", "sml.specialHighlight", "sml.applySpecialColor"]) {
   check(registered.commands.includes(id), `注册了命令 ${id}`);
 }
@@ -270,6 +296,74 @@ check(registered.commands.includes("sml.selectIconTheme"), "注册了「文件�
     const two = await at(3);
     check(two.includes("A") && two.includes("B"),
       "块头 `A B ` 后仍补契约名", two.join(","));
+  }
+}
+
+// —— smlite：独立 collection / 诊断开关 / 补全候选，且不影响 .sml ——
+{
+  const smliteDoc = (src, name) => {
+    const fp = path.join(ROOT, name || "doc.smlite");
+    const lines = src.split("\n");
+    return {
+      fileName: fp, uri: Uri.file(fp), languageId: "smlite", lineCount: lines.length,
+      getText: () => src,
+      lineAt: (p) => ({ text: lines[p] ?? "" }),
+      offsetAt: (p) => lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character,
+    };
+  };
+  const c = collections.get("smlite");
+  const smlCol = collections.get("sml");
+  check(!!c && !!smlCol && c !== smlCol, "smlite 与 SML 使用不同诊断集合");
+
+  const errDoc = smliteDoc('中文: 1\nx: "\\q"', "err.smlite");
+  await listeners.open.at(-1)(errDoc);
+  const ds = c.data.get(errDoc.uri.toString());
+  check(!!ds && ds.length === 1 && ds[0].severity === 0 && ds[0].source === "smlite",
+    "非法 smlite 文档生成 1 条 Error 诊断", ds ? JSON.stringify(ds[0].message) : "无");
+  check(!!ds && ds[0].message.includes("invalid-escape") && ds[0].message.includes("byte "),
+    "诊断消息含稳定 kind 与字节位置", ds ? ds[0].message : "");
+  check(!!ds && ds[0].range.start.line === 1 && ds[0].range.start.character === 6,
+    "中文前缀后诊断行列按 UTF-16 换算", ds ? JSON.stringify(ds[0].range.start) : "");
+  check(smlCol.data.size === 0, "smlite 诊断不进入 SML collection");
+
+  const goodDoc = smliteDoc("a: 1 b: [x y]", "good.smlite");
+  await listeners.open.at(-1)(goodDoc);
+  check((c.data.get(goodDoc.uri.toString()) || []).length === 0, "合法 smlite 文档清空诊断");
+
+  configValues.set("smlite.diagnostics.enabled", false);
+  const offDoc = smliteDoc('a: "\\q"', "off.smlite");
+  await listeners.open.at(-1)(offDoc);
+  check(!c.data.has(offDoc.uri.toString()), "关闭诊断后新文档不生成诊断");
+  const before = c.data.get(errDoc.uri.toString());
+  await listeners.change.at(-1)({ document: errDoc });
+  check(c.data.get(errDoc.uri.toString()) === before, "关闭诊断后不清算旧错");
+  configValues.set("smlite.diagnostics.enabled", true);
+  await listeners.change.at(-1)({ document: errDoc });
+  check(c.data.get(errDoc.uri.toString()) !== before, "重新开启后恢复诊断");
+
+  await listeners.close.at(-1)(errDoc);
+  check(!c.data.has(errDoc.uri.toString()), "关闭文档时清理 smlite 诊断");
+
+  const smlDoc = {
+    fileName: path.join(ROOT, "plain.sml"), uri: Uri.file(path.join(ROOT, "plain.sml")),
+    languageId: "sml", lineCount: 1, getText: () => "a: 1", lineAt: () => ({ text: "a: 1" }),
+  };
+  await listeners.open.at(-1)(smlDoc);
+  check(!c.data.has(smlDoc.uri.toString()), ".sml 文档不进入 smlite collection");
+
+  const p = registered.smliteCompletion;
+  check(!!p && typeof p.provideCompletionItems === "function", "smlite 补全 provider 已注册");
+  if (p) {
+    const items = await p.provideCompletionItems(
+      smliteDoc('名称: 1 group { x: 2 }', "complete.smlite")
+    );
+    const labels = (items || []).map((x) => x.label);
+    check(["true", "false", "null", "名称", "group"].every((l) => labels.includes(l)),
+      "补全含字面量与本文档键名（含中文 / key {）", labels.join(","));
+    check(!labels.some((l) => l.startsWith("@") || ["include", "&frag"].includes(l)),
+      "补全不含 SML 指令 / 片段候选", labels.join(","));
+    const wrong = await p.provideCompletionItems(smlDoc);
+    check((wrong || []).length === 0, "smlite provider 不响应 .sml 文档");
   }
 }
 

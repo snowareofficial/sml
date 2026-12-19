@@ -21,17 +21,26 @@ const pkgPath = require.resolve("../package.json");
 const here = path.dirname(pkgPath);
 const grammarPath = path.join(here, "syntaxes", "sml.tmLanguage.json");
 const grammarJson = JSON.parse(readFileSync(grammarPath, "utf-8"));
+const smliteGrammarJson = JSON.parse(
+  readFileSync(path.join(here, "syntaxes", "smlite.tmLanguage.json"), "utf-8")
+);
 
 const registry = new tm.Registry({
   onigLib: Promise.resolve({
     createOnigScanner: (sources) => new onig.OnigScanner(sources),
     createOnigString: (s) => new onig.OnigString(s),
   }),
-  // 本项目无跨 grammar 依赖：无论 registry 内部请求什么 path，都返回同一份 grammar
-  loadGrammar: async () => grammarJson,
+  // 两份 grammar 互不 include：按 scopeName 返回，SML 的既有对拍路径不变。
+  loadGrammar: async (scope) =>
+    scope === "source.smlite" ? smliteGrammarJson : grammarJson,
 });
 
 const grammar = await registry.loadGrammar("source.sml");
+const smliteGrammar = await registry.loadGrammar("source.smlite");
+if (!smliteGrammar) {
+  console.error("smlite grammar 加载失败");
+  process.exit(1);
+}
 
 if (!grammar) {
   console.error("grammar 加载失败");
@@ -300,6 +309,44 @@ function innerScopesAt(line, needle) {
     threw = e;
   }
   check(`showcase.sml 全文 tokenize（${lines.length} 行）无异常`, threw === null, threw ? String(threw) : "");
+}
+
+// ---- smlite：同一台真实引擎上的分色断言 ----
+function slScopes(line, needle) {
+  const start = line.indexOf(needle);
+  if (start < 0) return null;
+  const toks = smliteGrammar.tokenizeLine(line, tm.INITIAL).tokens;
+  const end = start + needle.length;
+  return toks.filter((t) => t.startIndex < end && t.endIndex > start)
+             .map((t) => t.scopes[t.scopes.length - 1]);
+}
+{
+  const cases = [
+    ["# note: 1", "# note: 1", "comment.line.number-sign.smlite", "# 注释"],
+    ['s: "a\\u0041"', "\\u0041", "constant.character.escape.smlite", "字符串转义"],
+    ['s: "中文"', "中文", "string.quoted.double.smlite", "引号串"],
+    ["v: true", "true", "constant.language.smlite", "true"],
+    ["v: false", "false", "constant.language.smlite", "false"],
+    ["v: null", "null", "constant.language.smlite", "null"],
+    ["n: 1.5", "1.5", "constant.numeric.smlite", "小数"],
+    ["n: 1e10", "1e10", "constant.numeric.smlite", "科学计数"],
+    ["n: -3", "-3", "constant.numeric.smlite", "负整数"],
+    ["名称: 1", "名称", "variable.other.member.smlite", "中文键"],
+    ["group {", "group", "variable.other.member.smlite", "顶层 key {"],
+    ['"名字": 1', "名字", "variable.other.member.smlite", "引号键"],
+    ["v: hello-world", "hello-world", "string.unquoted.smlite", "裸词值"],
+    ["a: 1", ":", "punctuation.separator.key-value.smlite", "冒号"],
+    ["a: 1, b: 2", ",", "punctuation.separator.comma.smlite", "逗号"],
+    ["{ }", "{", "punctuation.definition.block.smlite", "花括号"],
+    ["[x]", "[", "punctuation.definition.array.smlite", "方括号"],
+  ];
+  for (const [line, needle, want, label] of cases) {
+    const got = slScopes(line, needle);
+    check(`smlite ${label} → ${want}`, !!got && got.some((s) => s.includes(want)), got?.join(" | "));
+  }
+  const foreign = slScopes("@contract X { &frag /* c */", "@contract") || [];
+  check("smlite 不命中 SML 指令 / 契约 / 块注释 scope",
+    !foreign.join(" ").match(/keyword\.|entity\.name\.|comment\.block/), foreign.join(" | "));
 }
 
 console.log(failed === 0 ? "\nALL PASS（Oniguruma 实测）" : `\n${failed} FAILED（Oniguruma 实测）`);
