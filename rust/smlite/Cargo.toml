@@ -23,6 +23,10 @@ sml-value = { version = "0.6.9-dev.0", path = "../sml-value", optional = true, d
 # amberice 不接实依赖：它 publish=false 且 no_std 子集尚未落地（P16/P17）。
 # 接力点只留 ByteEnvelope trait，见 src/envelope.rs。
 
+[dev-dependencies]
+# 只读共享夹具（tests/fixtures/smlite-cases.json），不进运行时依赖树。
+serde_json = "1.0.132"
+
 [features]
 # std 只门控 std::error::Error impl；核心始终 #![no_std] + alloc。
 default = ["std"]

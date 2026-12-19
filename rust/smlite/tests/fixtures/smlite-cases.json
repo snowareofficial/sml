@@ -1,0 +1,778 @@
+{
+  "version": 1,
+  "source": "rust/smlite/src/parse.rs + error.rs (UTF-8 byte offsets)",
+  "cases": [
+    {
+      "name": "implicit-object",
+      "input": "name: John age: 27 tags: [a b c]",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "name",
+            [
+              "str",
+              "John"
+            ]
+          ],
+          [
+            "age",
+            [
+              "int",
+              "27"
+            ]
+          ],
+          [
+            "tags",
+            [
+              "arr",
+              [
+                [
+                  "str",
+                  "a"
+                ],
+                [
+                  "str",
+                  "b"
+                ],
+                [
+                  "str",
+                  "c"
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "explicit-object",
+      "input": "{a: 1, b: two}",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "int",
+              "1"
+            ]
+          ],
+          [
+            "b",
+            [
+              "str",
+              "two"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "arrays-nested",
+      "input": "xs: [1 2 [x {k: true}]]",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "xs",
+            [
+              "arr",
+              [
+                [
+                  "int",
+                  "1"
+                ],
+                [
+                  "int",
+                  "2"
+                ],
+                [
+                  "arr",
+                  [
+                    [
+                      "str",
+                      "x"
+                    ],
+                    [
+                      "obj",
+                      [
+                        [
+                          "k",
+                          [
+                            "bool",
+                            true
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "optional-commas",
+      "input": "a: 1, b: 2,",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "int",
+              "1"
+            ]
+          ],
+          [
+            "b",
+            [
+              "int",
+              "2"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "comments",
+      "input": "# head\na: 1, # inline\nb: { x: 2 y: hi }\n",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "int",
+              "1"
+            ]
+          ],
+          [
+            "b",
+            [
+              "obj",
+              [
+                [
+                  "x",
+                  [
+                    "int",
+                    "2"
+                  ]
+                ],
+                [
+                  "y",
+                  [
+                    "str",
+                    "hi"
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "quoted-escapes",
+      "input": "s: \"a\\n b\\t\\\"c\\u0041\\0\"",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "s",
+            [
+              "str",
+              "a\n b\t\"cA\u0000"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "unicode-escape",
+      "input": "s: \"\\u4e2d\\u6587\"",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "s",
+            [
+              "str",
+              "中文"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "i64-max",
+      "input": "n: 9223372036854775807",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "n",
+            [
+              "int",
+              "9223372036854775807"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "i64-over",
+      "input": "n: 9223372036854775808",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "n",
+            [
+              "str",
+              "9223372036854775808"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "i64-min",
+      "input": "n: -9223372036854775808",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "n",
+            [
+              "int",
+              "-9223372036854775808"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "i64-under",
+      "input": "n: -9223372036854775809",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "n",
+            [
+              "str",
+              "-9223372036854775809"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "safe-int-exact",
+      "input": "n: 9007199254740993",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "n",
+            [
+              "int",
+              "9007199254740993"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "leading-zero",
+      "input": "n: 007",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "n",
+            [
+              "int",
+              "7"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "plus-sign",
+      "input": "n: +7",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "n",
+            [
+              "int",
+              "7"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "floats",
+      "input": "a: 1.5 b: 1e10 c: 1E-2 d: .5 e: 1.",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "float",
+              "3ff8000000000000"
+            ]
+          ],
+          [
+            "b",
+            [
+              "float",
+              "4202a05f20000000"
+            ]
+          ],
+          [
+            "c",
+            [
+              "float",
+              "3f847ae147ae147b"
+            ]
+          ],
+          [
+            "d",
+            [
+              "float",
+              "3fe0000000000000"
+            ]
+          ],
+          [
+            "e",
+            [
+              "float",
+              "3ff0000000000000"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "bare-numberish",
+      "input": "a: inf b: nan c: 1e d: 0x10",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "str",
+              "inf"
+            ]
+          ],
+          [
+            "b",
+            [
+              "str",
+              "nan"
+            ]
+          ],
+          [
+            "c",
+            [
+              "str",
+              "1e"
+            ]
+          ],
+          [
+            "d",
+            [
+              "str",
+              "0x10"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "exp-overflow",
+      "input": "a: 1e999",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "float",
+              "7ff0000000000000"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "duplicate-keys",
+      "input": "a: 1 b: 2 a: 3",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "int",
+              "3"
+            ]
+          ],
+          [
+            "b",
+            [
+              "int",
+              "2"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "named-block",
+      "input": "b0 { x: 1 y: s }",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "b0",
+            [
+              "obj",
+              [
+                [
+                  "x",
+                  [
+                    "int",
+                    "1"
+                  ]
+                ],
+                [
+                  "y",
+                  [
+                    "str",
+                    "s"
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "negative-zero-float",
+      "input": "a: -0.0",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "float",
+              "8000000000000000"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "underscore-number",
+      "input": "a: 1_000",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "a",
+            [
+              "str",
+              "1_000"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "scalar-int",
+      "input": "42",
+      "ok": true,
+      "value": [
+        "int",
+        "42"
+      ]
+    },
+    {
+      "name": "scalar-str",
+      "input": "hello",
+      "ok": true,
+      "value": [
+        "str",
+        "hello"
+      ]
+    },
+    {
+      "name": "scalar-bool",
+      "input": "true",
+      "ok": true,
+      "value": [
+        "bool",
+        true
+      ]
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "ok": true,
+      "value": [
+        "obj",
+        []
+      ]
+    },
+    {
+      "name": "comment-only",
+      "input": "# only comment\n",
+      "ok": true,
+      "value": [
+        "obj",
+        []
+      ]
+    },
+    {
+      "name": "quoted-chinese-keys",
+      "input": "\"名字\": 1 年龄: 2",
+      "ok": true,
+      "value": [
+        "obj",
+        [
+          [
+            "名字",
+            [
+              "int",
+              "1"
+            ]
+          ],
+          [
+            "年龄",
+            [
+              "int",
+              "2"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "explicit-missing-colon",
+      "input": "{a 1}",
+      "ok": false,
+      "error": {
+        "kind": "expected-colon",
+        "pos": 3
+      },
+      "lc": {
+        "line": 0,
+        "col": 3
+      }
+    },
+    {
+      "name": "implicit-missing-colon",
+      "input": "a: 1 b 2",
+      "ok": false,
+      "error": {
+        "kind": "expected-colon",
+        "pos": 7
+      },
+      "lc": {
+        "line": 0,
+        "col": 7
+      }
+    },
+    {
+      "name": "trailing-data",
+      "input": "true junk",
+      "ok": false,
+      "error": {
+        "kind": "trailing-data",
+        "pos": 5
+      },
+      "lc": {
+        "line": 0,
+        "col": 5
+      }
+    },
+    {
+      "name": "invalid-escape",
+      "input": "a: \"\\q\"",
+      "ok": false,
+      "error": {
+        "kind": "invalid-escape",
+        "pos": 6
+      },
+      "lc": {
+        "line": 0,
+        "col": 6
+      }
+    },
+    {
+      "name": "invalid-unicode-hex",
+      "input": "a: \"\\u00G1\"",
+      "ok": false,
+      "error": {
+        "kind": "invalid-unicode",
+        "pos": 9
+      },
+      "lc": {
+        "line": 0,
+        "col": 9
+      }
+    },
+    {
+      "name": "invalid-unicode-surrogate",
+      "input": "a: \"\\uD800\"",
+      "ok": false,
+      "error": {
+        "kind": "invalid-unicode",
+        "pos": 10
+      },
+      "lc": {
+        "line": 0,
+        "col": 10
+      }
+    },
+    {
+      "name": "unclosed-string",
+      "input": "a: \"abc",
+      "ok": false,
+      "error": {
+        "kind": "unexpected-eof",
+        "pos": 7
+      },
+      "lc": {
+        "line": 0,
+        "col": 7
+      }
+    },
+    {
+      "name": "unclosed-object",
+      "input": "{a: 1",
+      "ok": false,
+      "error": {
+        "kind": "unexpected-eof",
+        "pos": 5
+      },
+      "lc": {
+        "line": 0,
+        "col": 5
+      }
+    },
+    {
+      "name": "unclosed-array",
+      "input": "[1 2",
+      "ok": false,
+      "error": {
+        "kind": "unexpected-eof",
+        "pos": 4
+      },
+      "lc": {
+        "line": 0,
+        "col": 4
+      }
+    },
+    {
+      "name": "invalid-syntax-delimiter",
+      "input": "a: [,]",
+      "ok": false,
+      "error": {
+        "kind": "invalid-syntax",
+        "pos": 4
+      },
+      "lc": {
+        "line": 0,
+        "col": 4
+      }
+    },
+    {
+      "name": "invalid-escape-value",
+      "input": "a: \\x",
+      "ok": false,
+      "error": {
+        "kind": "invalid-escape",
+        "pos": 3
+      },
+      "lc": {
+        "line": 0,
+        "col": 3
+      }
+    },
+    {
+      "name": "unicode-error-line",
+      "input": "中文: 1\nx: \"\\q\"",
+      "ok": false,
+      "error": {
+        "kind": "invalid-escape",
+        "pos": 16
+      },
+      "lc": {
+        "line": 1,
+        "col": 6
+      }
+    },
+    {
+      "name": "emoji-error-col",
+      "input": "emoji: 😀 a 1",
+      "ok": false,
+      "error": {
+        "kind": "expected-colon",
+        "pos": 14
+      },
+      "lc": {
+        "line": 0,
+        "col": 12
+      }
+    },
+    {
+      "name": "depth-limit",
+      "input": "a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {a: {: 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+      "ok": false,
+      "error": {
+        "kind": "depth-limit",
+        "pos": 511
+      },
+      "lc": {
+        "line": 0,
+        "col": 511
+      }
+    }
+  ]
+}

@@ -1371,6 +1371,7 @@ dependencies = [
 name = "smlite"
 version = "0.6.9-dev.0"
 dependencies = [
+ "serde_json",
  "sml-value",
 ]
 
