@@ -29,10 +29,18 @@ class Position { constructor(line, character) { this.line = line; this.character
     ? new Position(this.line + (a.lineDelta || 0), this.character + (a.characterDelta || 0))
     : new Position(this.line + (a || 0), this.character + (b || 0)); } }
 class Range { constructor(a, b, c, d) { if (a instanceof Position) { this.start = a; this.end = b; } else { this.start = new Position(a, b); this.end = new Position(c, d); } } }
-class Uri { constructor(p) { this.fsPath = p; this.scheme = "file"; } static file(p) { return new Uri(p); } toString() { return "file:///" + String(this.fsPath).replace(/\\/g, "/"); } }
+class Selection { constructor(a, b) { this.anchor = a; this.active = b; } }
+class Uri { constructor(p) { this.fsPath = p; this.scheme = "file"; } static file(p) { return new Uri(p); } static parse(p) { const u = new Uri(p); u.parsed = true; return u; } toString() { return "file:///" + String(this.fsPath).replace(/\\/g, "/"); } }
 class MarkdownString { constructor(v) { this.value = v; } }
 
-const registered = { providers: 0, commands: [], completion: null, completions: [], smliteCompletion: null };
+const registered = {
+  providers: 0, commands: [], commandFns: {}, serializers: {}, webviewPanels: [], infoMessages: [],
+  errorMessages: [], writes: [], saveDialogOptions: [],
+  completion: null, completions: [], smliteCompletion: null,
+};
+let lastShownEditor = null;
+let openTextDocText = "a: 1";
+let saveDialogResult = null;
 const collections = new Map();       // 按 name 取 diagnostic collection（sml / smlite 必须隔离）
 const listeners = { open: [], change: [], save: [], close: [] };
 const configValues = new Map();      // 手动开关 smlite.diagnostics.enabled
@@ -55,7 +63,9 @@ const context = {
   },
 };
 const vscode = {
-  Position, Range, Uri, MarkdownString,
+  Position, Range, Uri, MarkdownString, Selection,
+  ViewColumn: { Active: -1, One: 1, Two: 2 },
+  TextEditorRevealType: { InCenter: 1 },
   Hover: class { constructor(c, r) { this.contents = c; this.range = r; } },
   Location: class { constructor(u, r) { this.uri = u; this.range = r; } },
   Diagnostic: class { constructor(r, m, s) { this.range = r; this.message = m; this.severity = s; } },
@@ -89,7 +99,18 @@ const vscode = {
     onDidCloseTextDocument: (fn) => { listeners.close.push(fn); return Disposable(); },
     onDidChangeConfiguration: Disposable, onDidChangeWorkspaceFolders: Disposable,
     findFiles: async () => [],
-    fs: { readFile: async () => Buffer.from("") },
+    openTextDocument: async (uri) => {
+      const lines = openTextDocText.split("\n");
+      return {
+        uri, fileName: uri && uri.fsPath ? uri.fsPath : String(uri), languageId: "smlite",
+        lineCount: lines.length, getText: () => openTextDocText,
+        lineAt: (p) => ({ text: lines[p] ?? "" }),
+      };
+    },
+    fs: {
+      readFile: async () => Buffer.from(""),
+      writeFile: async (uri, bytes) => { registered.writes.push({ uri, bytes: Buffer.from(bytes) }); },
+    },
     asRelativePath: (u) => (u && u.fsPath) || String(u),
   },
   window: {
@@ -101,12 +122,50 @@ const vscode = {
     onDidChangeActiveTextEditor: Disposable,
     onDidChangeVisibleTextEditors: Disposable,
     // 图标主题提示会问「是否启用」——这里回「启用」，好把它的**实际动作**断言出来
-    showInformationMessage: async () => "启用",
+    showInformationMessage: async (msg) => { registered.infoMessages.push(msg); return "启用"; },
     showWarningMessage: async () => undefined,
-    showErrorMessage: async () => undefined,
+    showErrorMessage: async (msg) => { registered.errorMessages.push(msg); },
     showQuickPick: async () => undefined,
     showInputBox: async () => undefined,
     withProgress: async (o, fn) => fn({ report() {} }),
+    showSaveDialog: async (opts) => {
+      registered.saveDialogOptions.push(opts);
+      return saveDialogResult;
+    },
+    showTextDocument: async (doc) => {
+      lastShownEditor = {
+        document: doc, selection: null, revealed: null,
+        revealRange(range, type) { this.revealed = { range, type }; },
+      };
+      return lastShownEditor;
+    },
+    createWebviewPanel: (viewType, title, showOptions, options) => {
+      const messages = [];
+      const stateMap = new Map();
+      const listeners = { msg: [], dispose: [], viewState: [] };
+      const webview = {
+        cspSource: "vscode-resource:", html: "",
+        asWebviewUri: (u) => ({ toString: () => "vscode-resource://" + String(u.fsPath || u) }),
+        postMessage: async (m) => { messages.push(m); },
+        onDidReceiveMessage: (fn) => { listeners.msg.push(fn); return Disposable(); },
+        getState: () => stateMap.get("state"),
+        setState: (s) => { stateMap.set("state", s); },
+      };
+      const panel = {
+        viewType, title, showOptions, options, visible: true, webview, messages, stateMap, listeners,
+        revealed: 0,
+        reveal() { this.revealed++; },
+        dispose() { for (const fn of listeners.dispose) fn(); },
+        onDidDispose: (fn) => { listeners.dispose.push(fn); return Disposable(); },
+        onDidChangeViewState: (fn) => { listeners.viewState.push(fn); return Disposable(); },
+      };
+      registered.webviewPanels.push(panel);
+      return panel;
+    },
+    registerWebviewPanelSerializer: (viewType, serializer) => {
+      registered.serializers[viewType] = serializer;
+      return Disposable();
+    },
   },
   languages: {
     createDiagnosticCollection: (name) => {
@@ -135,7 +194,11 @@ const vscode = {
     setTextDocumentLanguage: async (d, l) => { d.languageId = l; return d; },
   },
   commands: {
-    registerCommand: (id) => { registered.commands.push(id); return Disposable(); },
+    registerCommand: (id, cb) => {
+      registered.commands.push(id);
+      registered.commandFns[id] = cb;
+      return Disposable();
+    },
     executeCommand: async () => undefined,
     getCommands: async () => registered.commands,
   },
@@ -335,10 +398,11 @@ check(registered.commands.includes("sml.selectIconTheme"), "注册了「文件�
   await listeners.open.at(-1)(offDoc);
   check(!c.data.has(offDoc.uri.toString()), "关闭诊断后新文档不生成诊断");
   const before = c.data.get(errDoc.uri.toString());
-  await listeners.change.at(-1)({ document: errDoc });
+  // 变更监听器顺序：0=SML schedule，1=自定义高亮，2=特别高亮，3=语义高亮，4=smlite update，5=blockly。
+  await listeners.change[4]({ document: errDoc });
   check(c.data.get(errDoc.uri.toString()) === before, "关闭诊断后不清算旧错");
   configValues.set("smlite.diagnostics.enabled", true);
-  await listeners.change.at(-1)({ document: errDoc });
+  await listeners.change[4]({ document: errDoc });
   check(c.data.get(errDoc.uri.toString()) !== before, "重新开启后恢复诊断");
 
   await listeners.close.at(-1)(errDoc);
@@ -366,6 +430,140 @@ check(registered.commands.includes("sml.selectIconTheme"), "注册了「文件�
     check((wrong || []).length === 0, "smlite provider 不响应 .sml 文档");
   }
 }
+
+// —— blockly：真调命令、panel options、ready 握手、文档绑定、跳转、复用、serializer ——
+console.log("\n=== blockly webview 接入 ===");
+const smliteParser = await import(pathToFileURL(path.join(ROOT, "src", "smlite-parse.mjs")).href);
+check(registered.commands.includes("smlite.openBlockly"), "注册 smlite.openBlockly");
+check(!!registered.serializers["smlite.blockly"], "注册 webview serializer");
+check(registered.providers === 5, "blockly 不新增 provider（仍为 5）");
+
+const openBlockly = registered.commandFns["smlite.openBlockly"];
+check(typeof openBlockly === "function", "命令回调已保存");
+vscode.window.activeTextEditor = null;
+await openBlockly();
+check(registered.webviewPanels.length === 0, "非 smlite 文档不创建 panel");
+check(registered.infoMessages.some((m) => typeof m === "string" && m.includes(".smlite")),
+  "非 smlite 给本地化提示");
+
+let liveText = "a: 1 b: [x y]";
+const treeUri = Uri.file(path.join(ROOT, "tree.smlite"));
+const treeDoc = {
+  uri: treeUri, fileName: path.join(ROOT, "tree.smlite"), languageId: "smlite",
+  lineCount: 1, getText: () => liveText, lineAt: () => ({ text: liveText }),
+};
+vscode.window.activeTextEditor = { document: treeDoc, selection: null, revealRange() {} };
+await openBlockly();
+check(registered.webviewPanels.length === 1, "创建 1 个 panel");
+const panel = registered.webviewPanels[0];
+check(panel.viewType === "smlite.blockly", "viewType = smlite.blockly");
+check(panel.options.enableScripts === true, "enableScripts: true");
+const roots = panel.options.localResourceRoots.map((u) => String(u.fsPath));
+check(roots.some((p) => p.endsWith("media")) && roots.some((p) => p.endsWith("src")),
+  "localResourceRoots 含 media/ 与 src/", JSON.stringify(roots));
+check(!("retainContextWhenHidden" in panel.options), "未设置 retainContextWhenHidden");
+check(panel.webview.html.includes("'nonce-") && panel.webview.html.includes("vscode-resource:"),
+  "CSP nonce + cspSource");
+check(!/\{\{[A-Z_]+\}\}/.test(panel.webview.html), "模板占位符全部填充");
+
+const renders = () => panel.messages.filter((m) => m.type === "render");
+await panel.listeners.msg[0]({ type: "ready" });
+check(renders().length === 1, "ready → 发初始 render");
+check(renders()[0].value && renders()[0].locations.length === 5,
+  "render 带值与 locations 数组", JSON.stringify(renders()[0].locations));
+check(renders()[0].state.documentUri === treeUri.toString(), "state.documentUri 绑定当前文档");
+
+await panel.listeners.msg[0]({ type: "jump", path: ["b"] });
+const expected = smliteParser.byteOffsetToPosition(liveText, 5);
+check(lastShownEditor && lastShownEditor.selection.active.line === expected.line &&
+  lastShownEditor.selection.active.character === expected.col,
+  "jump 落在键起点（keyPos 优先）", JSON.stringify(lastShownEditor && lastShownEditor.selection));
+check(!!lastShownEditor.revealed, "jump 后 revealRange");
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+liveText = "c: 2";
+listeners.change.at(-1)({ document: treeDoc });
+await wait(240);
+check(renders().length === 2, "绑定文档变更后防抖重渲染");
+
+liveText = 'a: "\\q"';
+listeners.change.at(-1)({ document: treeDoc });
+await wait(240);
+check(renders().at(-1).value === null && renders().at(-1).error.kind === "invalid-escape" &&
+  renders().at(-1).error.pos === 6, "解析失败清空树并带 kind/pos");
+liveText = "a: 1";
+listeners.change.at(-1)({ document: treeDoc });
+await wait(240);
+check(renders().at(-1).value !== null && renders().at(-1).error === null,
+  "文档恢复合法后自动重渲染");
+
+const panelCount = registered.webviewPanels.length;
+await openBlockly();
+check(registered.webviewPanels.length === panelCount && panel.revealed === 1,
+  "同文档重复命令复用 panel 并 reveal");
+const beforeVisible = renders().length;
+panel.listeners.viewState[0]();
+await wait(0);
+check(renders().length === beforeVisible + 1, "变为可见时重发 render");
+
+const serializer = registered.serializers["smlite.blockly"];
+const restored = vscode.window.createWebviewPanel("smlite.blockly", "restored", vscode.ViewColumn.Active,
+  { enableScripts: true, localResourceRoots: [] });
+openTextDocText = "d: 3";
+await serializer.deserializeWebviewPanel(restored, {
+  version: 1, documentUri: treeUri.toString(),
+  views: [{ id: "v1", path: ["a"], mode: "LrScroll", scrollX: 0, selectedPerColumn: [["a"]] }],
+  activeId: "v1",
+});
+check(restored.webview.html.includes("vscode-resource:") && !/\{\{[A-Z_]+\}\}/.test(restored.webview.html),
+  "serializer 重填 webview.html");
+await restored.listeners.msg[0]({ type: "ready" });
+const rr = restored.messages.filter((m) => m.type === "render").pop();
+check(rr && rr.state.views.length === 1 && rr.state.views[0].path[0] === "a",
+  "serializer 恢复视图状态", JSON.stringify(rr && rr.state.views));
+
+const broken = vscode.window.createWebviewPanel("smlite.blockly", "broken", vscode.ViewColumn.Active,
+  { enableScripts: true, localResourceRoots: [] });
+await serializer.deserializeWebviewPanel(broken, { version: 1, documentUri: null, views: [], activeId: null });
+await broken.listeners.msg[0]({ type: "ready" });
+const br = broken.messages.filter((m) => m.type === "render").pop();
+check(br && br.value === null && br.error && br.error.kind === "document-unavailable",
+  "文档不可用：视图内报错且不崩溃");
+check(collections.get("sml").data.size === 0, "blockly 接入后 SML 诊断集合未受影响");
+
+// —— 导出消息路由：真调 SVG / PNG / 取消 / 空内容 / 失败 ——
+console.log("\n=== blockly 导出路由 ===");
+saveDialogResult = Uri.file(path.join(ROOT, "out.blockly.svg"));
+await panel.listeners.msg[0]({ type: "exportSvg", data: "<svg>hello</svg>" });
+const svgWrite = registered.writes.at(-1);
+check(svgWrite && svgWrite.bytes.toString("utf8") === "<svg>hello</svg>", "SVG 文本原样写盘");
+check(path.basename(svgWrite.uri.fsPath) === "out.blockly.svg", "写到对话框指定路径");
+let opts = registered.saveDialogOptions.at(-1);
+check(opts.defaultUri.fsPath.endsWith("tree.blockly.svg") && !!opts.filters["SVG 图片"],
+  "SVG 默认文件名与 filters", JSON.stringify({ default: opts.defaultUri.fsPath, filters: opts.filters }));
+
+const pngBytes = Buffer.from("png-bytes");
+saveDialogResult = Uri.file(path.join(ROOT, "out.blockly.png"));
+await panel.listeners.msg[0]({ type: "exportPng", data: pngBytes.toString("base64") });
+const pngWrite = registered.writes.at(-1);
+check(pngWrite && pngWrite.bytes.equals(pngBytes), "PNG base64 正确解码写盘");
+opts = registered.saveDialogOptions.at(-1);
+check(opts.defaultUri.fsPath.endsWith("tree.blockly.png") && !!opts.filters["PNG 图片"],
+  "PNG 默认文件名与 filters");
+
+const writesBefore = registered.writes.length;
+saveDialogResult = undefined;
+await panel.listeners.msg[0]({ type: "exportSvg", data: "<svg/>" });
+check(registered.writes.length === writesBefore, "取消保存静默不写盘");
+
+saveDialogResult = Uri.file(path.join(ROOT, "never.svg"));
+const errorsBefore = registered.errorMessages.length;
+await panel.listeners.msg[0]({ type: "exportSvg", data: "" });
+check(registered.writes.length === writesBefore &&
+  registered.errorMessages.length === errorsBefore + 1, "空内容守卫：报错且不写盘");
+
+await panel.listeners.msg[0]({ type: "exportError", reason: "too-large" });
+check(String(registered.errorMessages.at(-1)).includes("过大"), "导出失败本地化报错");
 
 console.log(failed === 0 ? "\nACTIVATE SMOKE ALL PASS" : `\n${failed} 项失败`);
 process.exit(failed ? 1 : 0);

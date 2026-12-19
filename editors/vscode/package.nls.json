@@ -8,6 +8,7 @@
   "sml.applySpecialColor.title": "SML: 应用特殊颜色（写进 HL-cfg.sml，仅对语法单元生效）",
   "sml.selectIconTheme.title": "SML: 文件图标主题（SML+Seti / 仅 .sml / 换回其他主题）",
   "sml.selfCheck.title": "SML: 自检（悬浮 / 跳转 / 高亮没反应时先跑这个）",
+  "smlite.openBlockly.title": "SMLite: 打开方块树视图",
   "sml.iconThemes.smlIcons": "SML Icons（仅 .sml）",
   "sml.iconThemes.smlIconsSeti": "SML Icons + Seti（其他文件沿用 Seti 图标）",
   "sml.diagnostics.enabled.description": "编辑 .sml 文件时实时显示解析错误",

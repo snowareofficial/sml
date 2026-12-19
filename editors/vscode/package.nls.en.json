@@ -8,6 +8,7 @@
   "sml.applySpecialColor.title": "SML: Apply special color (writes to HL-cfg.sml, only for syntax units)",
   "sml.selectIconTheme.title": "SML: File icon theme (SML+Seti / .sml only / other theme)",
   "sml.selfCheck.title": "SML: Self-check (run this when hover / navigation / highlight stop responding)",
+  "smlite.openBlockly.title": "SMLite: Open Block Tree View",
   "sml.iconThemes.smlIcons": "SML Icons (.sml only)",
   "sml.iconThemes.smlIconsSeti": "SML Icons + Seti (other files keep Seti icons)",
   "sml.diagnostics.enabled.description": "Show parse errors live while editing .sml files",

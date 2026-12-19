@@ -63,6 +63,7 @@ class Range {
 class Uri {
   constructor(p) { this.fsPath = p; this.scheme = "file"; this.path = "/" + norm(p); }
   static file(p) { return new Uri(p); }
+  static parse(p) { return new Uri(p); }
   static joinPath(base, ...segs) { return new Uri(path.join(base.fsPath, ...segs)); }
   toString() { return "file:///" + norm(this.fsPath); }
 }
@@ -86,6 +87,8 @@ const vscode = {
   DecorationRangeBehavior: new Proxy({}, { get: (t, k) => String(k) }),
   ConfigurationTarget: new Proxy({}, { get: (t, k) => String(k) }),
   EndOfLine: new Proxy({}, { get: (t, k) => String(k) }),
+  ViewColumn: { Active: -1, One: 1 },
+  TextEditorRevealType: { InCenter: 1 },
   version: "1.138.0",
   workspace: {
     workspaceFolders: [{ uri: Uri.file(DIR), name: "ws", index: 0 }],
@@ -95,6 +98,9 @@ const vscode = {
     onDidSaveTextDocument: Disposable, onDidCloseTextDocument: Disposable,
     onDidChangeConfiguration: Disposable, onDidChangeWorkspaceFolders: Disposable,
     findFiles: async () => [MAIN, DB, A].map((p) => Uri.file(p)),
+    openTextDocument: async (uri) => ({
+      uri, languageId: "smlite", getText: () => "", lineCount: 1, lineAt: () => ({ text: "" }),
+    }),
     fs: { readFile: async (u) => Buffer.from(FS[u.fsPath] || "", "utf8") },
     asRelativePath: (u) => path.relative(DIR, u.fsPath).split(path.sep).join("/"),
   },
@@ -107,6 +113,19 @@ const vscode = {
     showInformationMessage: async () => undefined, showWarningMessage: async () => undefined,
     showErrorMessage: async () => undefined, showQuickPick: async () => undefined,
     showInputBox: async () => undefined, withProgress: async (o, fn) => fn({ report() {} }),
+    showTextDocument: async (doc) => ({
+      document: doc, selection: null, revealRange() {},
+    }),
+    createWebviewPanel: () => ({
+      webview: {
+        cspSource: "vscode-resource:", html: "",
+        asWebviewUri: (u) => u, postMessage: async () => {},
+        onDidReceiveMessage: () => Disposable(),
+      },
+      visible: true, reveal() {}, dispose() {},
+      onDidDispose: () => Disposable(), onDidChangeViewState: () => Disposable(),
+    }),
+    registerWebviewPanelSerializer: () => Disposable(),
   },
   languages: {
     createDiagnosticCollection: () => ({ set() {}, delete() {}, clear() {}, dispose() {} }),

@@ -31,7 +31,8 @@
     "workspaceContains:**/*.swl",
     "workspaceContains:**/*.smlex",
     "onLanguage:smlite",
-    "workspaceContains:**/*.smlite"
+    "workspaceContains:**/*.smlite",
+    "onWebviewPanel:smlite.blockly"
   ],
   "contributes": {
     "commands": [
@@ -66,6 +67,10 @@
       {
         "command": "sml.selfCheck",
         "title": "%sml.selfCheck.title%"
+      },
+      {
+        "command": "smlite.openBlockly",
+        "title": "%smlite.openBlockly.title%"
       }
     ],
     "languages": [
@@ -156,6 +161,11 @@
           "command": "sml.selfCheck",
           "when": "editorLangId == sml",
           "group": "navigation@11"
+        },
+        {
+          "command": "smlite.openBlockly",
+          "when": "editorLangId == smlite",
+          "group": "navigation@12"
         }
       ]
     },
