@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src {{CSP_SOURCE}} data: blob:; style-src {{CSP_SOURCE}} 'unsafe-inline'; font-src {{CSP_SOURCE}}; script-src {{CSP_SOURCE}} 'nonce-{{NONCE}}';">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; font-family: var(--vscode-font-family, sans-serif); color: var(--vscode-foreground); background: var(--vscode-editor-background); }
+  #toolbar { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-bottom: 1px solid var(--vscode-panel-border); flex: 0 0 auto; }
+  #tabs { display: flex; gap: 4px; overflow-x: auto; }
+  button { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-contrastBorder, transparent); padding: 2px 8px; cursor: pointer; }
+  #tabs button { background: var(--vscode-tab-inactiveBackground, transparent); color: var(--vscode-tab-inactiveForeground, var(--vscode-foreground)); }
+  #tabs button.active { background: var(--vscode-tab-activeBackground, var(--vscode-button-background)); color: var(--vscode-tab-activeForeground, var(--vscode-button-foreground)); }
+  .tab-close { margin-left: 6px; opacity: 0.7; }
+  #status { flex: 0 0 auto; padding: 2px 6px; font-size: 0.9em; opacity: 0.8; }
+  #stage { flex: 1 1 auto; overflow-x: auto; overflow-y: hidden; position: relative; }
+  #tree { display: block; }
+  .block rect { fill: var(--vscode-editorWidget-background, #252526); stroke: var(--vscode-editorWidget-border, #454545); }
+  .block.selected rect { fill: var(--vscode-list-activeSelectionBackground, #094771); stroke: var(--vscode-list-activeSelectionForeground, #fff); }
+  .block.dimmed { opacity: 0.3; }
+  .block text { fill: var(--vscode-foreground); font-size: 12px; pointer-events: none; }
+  .block.selected text { fill: var(--vscode-list-activeSelectionForeground, #fff); }
+</style>
+</head>
+<body>
+  <div id="toolbar">
+    <button id="btn-mode" type="button"><span data-mode="LrScroll">{{MODE_LR}}</span><span data-mode="FullScreen" hidden>{{MODE_FULL}}</span></button>
+    <button id="btn-fork" type="button">{{FORK_LABEL}}</button>
+    <button id="btn-clear" type="button">{{CLEAR_LABEL}}</button>
+    <button id="btn-export-svg" type="button" disabled>{{EXPORT_SVG_LABEL}}</button>
+    <button id="btn-export-png" type="button" disabled>{{EXPORT_PNG_LABEL}}</button>
+    <div id="tabs"></div>
+  </div>
+  <div id="status"><span id="empty-hint" hidden>{{EMPTY_HINT}}</span><span id="error-hint" hidden>{{ERROR_HINT}}</span></div>
+  <div id="stage"><svg id="tree" xmlns="http://www.w3.org/2000/svg"></svg></div>
+  <template id="tab-template"><button type="button"><span>{{TAB_LABEL}}</span><span class="tab-index"></span><span class="tab-close">×</span></button></template>
+  <script type="module" nonce="{{NONCE}}" src="{{SCRIPT_URI}}"></script>
+</body>
+</html>
