@@ -57,10 +57,12 @@ export class SmliteParseError extends Error {
 }
 
 class Parser {
-  constructor(text) {
+  constructor(text, locations = null) {
     this.s = encoder.encode(text);
     this.pos = 0;
     this.depth = 0;
+    // Map<pathKey, { keyPos, valuePos }>；null 时只解析值，不记位置。
+    this.locations = locations;
   }
 
   peek() {
@@ -108,22 +110,24 @@ class Parser {
     if (this.depth > MAX_VALUE_DEPTH) throw this.err("depth-limit");
   }
 
-  parseImplicitObject() {
+  parseImplicitObject(path) {
     this.enter();
     const entries = new Map();
     for (;;) {
       this.skipWs();
       if (this.pos >= this.s.length) break;
+      const keyPos = this.pos;
       const key = this.parseKey();
+      const valuePath = path.concat(key);
       this.skipWs();
       let value;
       if (this.peek() === B.LBRACE) {
-        value = this.parseValue();
+        value = this.parseValue({ path: valuePath, keyPos });
       } else {
         if (this.peek() !== B.COLON) throw this.err("expected-colon");
         this.pos++;
         this.skipWs();
-        value = this.parseValue();
+        value = this.parseValue({ path: valuePath, keyPos });
       }
       entries.set(key, value); // 重名后者覆盖、位置不变（同 Object::from_entries）
       this.skipWs();
@@ -133,7 +137,7 @@ class Parser {
     return objVal(entries);
   }
 
-  parseObject() {
+  parseObject(path) {
     this.enter();
     this.pos++; // `{`
     const entries = new Map();
@@ -142,12 +146,13 @@ class Parser {
       const c = this.peek();
       if (c === B.RBRACE) { this.pos++; break; }
       if (c === undefined) throw this.err("unexpected-eof");
+      const keyPos = this.pos;
       const key = this.parseKey();
       this.skipWs();
       if (this.peek() !== B.COLON) throw this.err("expected-colon");
       this.pos++;
       this.skipWs();
-      entries.set(key, this.parseValue());
+      entries.set(key, this.parseValue({ path: path.concat(key), keyPos }));
       this.skipWs();
       if (this.peek() === B.COMMA) this.pos++;
     }
@@ -155,7 +160,7 @@ class Parser {
     return objVal(entries);
   }
 
-  parseArray() {
+  parseArray(path) {
     this.enter();
     this.pos++; // `[`
     const out = [];
@@ -164,7 +169,7 @@ class Parser {
       const c = this.peek();
       if (c === B.RBRACKET) { this.pos++; break; }
       if (c === undefined) throw this.err("unexpected-eof");
-      out.push(this.parseValue());
+      out.push(this.parseValue({ path: path.concat(out.length), keyPos: null }));
       this.skipWs();
       if (this.peek() === B.COMMA) this.pos++;
     }
@@ -176,12 +181,18 @@ class Parser {
     return this.peek() === B.QUOTE ? this.parseQuoted() : this.parseBare();
   }
 
-  parseValue() {
+  parseValue(loc) {
     this.skipWs();
+    const valuePos = this.pos;
+    if (loc && this.locations) {
+      // 整体覆盖：重复键的 locations 记最终生效那次（值的键顺序仍保留首次位置）。
+      this.locations.set(JSON.stringify(loc.path), { keyPos: loc.keyPos, valuePos });
+    }
     const c = this.peek();
     if (c === undefined) throw this.err("unexpected-eof");
-    if (c === B.LBRACE) return this.parseObject();
-    if (c === B.LBRACKET) return this.parseArray();
+    const path = loc ? loc.path : [];
+    if (c === B.LBRACE) return this.parseObject(path);
+    if (c === B.LBRACKET) return this.parseArray(path);
     if (c === B.QUOTE) return strVal(this.parseQuoted());
     if (c === B.RBRACE || c === B.RBRACKET || c === B.COMMA || c === B.COLON) {
       throw this.err("invalid-syntax");
@@ -265,21 +276,36 @@ function classify(tok) {
   return strVal(tok);
 }
 
-/// 解析文本成值；失败抛 SmliteParseError（kind + UTF-8 字节 pos）。
-export function parseSmlite(text) {
-  const p = new Parser(text);
+/// 唯一解析入口：`locations` 为 null 时只出值；为 Map 时同时记录每个 path 的字节位置。
+/// 根 path=[] 不经过 parseValue，单独记在跳过前导空白 / 注释之后。
+function parseWithLocations(text, locations) {
+  const p = new Parser(text, locations);
   p.skipWs();
+  if (locations) locations.set("[]", { keyPos: null, valuePos: p.pos });
   if (p.pos === p.s.length) return objVal(new Map());
   let value;
   const c = p.peek();
-  if (c === B.LBRACE) value = p.parseObject();
-  else if (c === B.LBRACKET) value = p.parseArray();
-  else if (p.topLevelIsObject()) value = p.parseImplicitObject();
+  if (c === B.LBRACE) value = p.parseObject([]);
+  else if (c === B.LBRACKET) value = p.parseArray([]);
+  else if (p.topLevelIsObject()) value = p.parseImplicitObject([]);
   else if (c === B.QUOTE) value = strVal(p.parseQuoted());
   else value = classify(p.parseBare());
   p.skipWs();
   if (p.pos !== p.s.length) throw p.err("trailing-data");
   return value;
+}
+
+/// 解析文本成值；失败抛 SmliteParseError（kind + UTF-8 字节 pos）。
+export function parseSmlite(text) {
+  return parseWithLocations(text, null);
+}
+
+/// 解析并附带路径位置表：Map<JSON.stringify(path), { keyPos, valuePos }>。
+/// 根与数组元素 keyPos 为 null；重复键记最终生效那次的偏移；失败与 parseSmlite 同口径抛错。
+export function parseSmliteDocument(text) {
+  const locations = new Map();
+  const value = parseWithLocations(text, locations);
+  return { value, locations };
 }
 
 /// 不抛异常的解析入口：{ ok, value } 或 { ok:false, error:{ kind, pos, message } }。
