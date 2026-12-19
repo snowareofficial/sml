@@ -20,6 +20,7 @@ Provides editing support for [SML](../../README.md) (SNOWARE Markup Language).
 | **Formatting** | reformat per SML spec (parse → serialize); no change if parse fails |
 | **Current standard** | Editions (`50 "camelia" dev` / codename / `v1`–`v4`), all 20 features (including namespaced `type.featag` / `lex.ident` / `type.weak`), featag (`!name` / `name[value]` / `-> target` / `from-featag`), the weak\* family and `.smlex` profiles: highlighting, completion, hover, profile discovery and `hints` word lists. See the boundary below |
 | **SMLite (`.smlite`)** | A separate pure-data language mode: its own highlighting, diagnostics and basic completion; no SML contracts / directives / document features. See below |
+| **SMLite block-tree view (blockly)** | A read-only tree of blocks, open only for `.smlite`: drill down level by level, two horizontal modes, view forks, editor-cache-level persistence, double-click to jump to source, SVG / PNG export. See below |
 
 ## SMLite (`.smlite`) support
 
@@ -45,6 +46,20 @@ providers / diagnostic collection / commands — the two languages do not interf
 - **Cross-check**: `rust/smlite/tests/fixtures/smlite-cases.json` (41 cases) is read by both the
   Rust integration test and `scripts/_verify_smlite.mjs`, comparing value, error `kind`, byte
   position and line/column case by case.
+
+## SMLite block-tree view (blockly)
+
+A read-only tree of blocks, open only for `.smlite`. Right-click "SMLite: Open Block Tree View" (`editorLangId == smlite`) or use the same command from the Command Palette; on a non-smlite document it only shows a hint and creates no panel.
+
+- **Document binding**: opening binds the current `.smlite` document; switching the active editor does **not** change the document. Re-running the command on the same document reveals the existing panel; different documents get separate panels.
+- **Layout and interaction**: column 0 holds the root object's direct children; column n shows only the direct children of the item selected in column n-1. Column widths are `180 × 0.8^n` px with a 10 px gap, and blocks fill the column height by strict equal division. Single-click selects: the chosen block is highlighted, the other blocks in the same column are dimmed (state only, nodes are never removed), and deeper columns are cleared. Double-click jumps to the source position (object keys jump to the key start; array elements and the root jump to the value start). Items with no children create no further column.
+- **Two modes**: `LrScroll` (default) keeps fixed sizes and scrolls horizontally when content overflows; `FullScreen` scales the whole tree to exactly fit the panel width (`k = panelWidth / contentWidth`, with the base layout height set to `panelHeight / k` before applying `scale(k)`), with **no minimum-width fallback**.
+- **View fork**: copies the current view state into a new tab; the new view continues independently while the original stays unchanged.
+- **Persistence**: per-view state is saved in the Webview via `getState` / `setState` for the session; across VS Code restarts it is rebuilt by `registerWebviewPanelSerializer` plus `onWebviewPanel:smlite.blockly`. **State is discarded when the panel is closed**; there are no conversational checkpoints or history.
+- **Export**: the "Export SVG" and "Export PNG" toolbar buttons export only the current active tab's tree, at a fixed **2×** with no prompt. The SVG contains only `<defs>` and the tree `<g>`, with inline styles and system font fallback; it keeps `data-path` / `data-depth` and excludes the toolbar, tabs and status bar. PNG is produced via canvas and guarded by an 8192 px limit. Both buttons are disabled when there is no tree.
+- **Coverage**: only the smlite pure-data tree. A scalar root becomes a single root block (`path=[]`, no child columns); an empty object or array draws no blocks. A parse failure clears the tree and reports `kind` plus the byte offset; the tree re-renders automatically once the document is valid again.
+
+Known limitations: read-only; smlite only; deep columns may become extremely narrow with no minimum-width fallback; PNG is capped at 8192 px; a parse failure clears the tree; if the bound document was deleted, the serializer only reports an error inside the view; no conversational checkpoints or history.
 
 ## Scope of the current-standard support
 
@@ -222,11 +237,17 @@ editors/vscode/
 ├── syntaxes/
 │   ├── sml.tmLanguage.json           # SML TextMate grammar (highlighting, declarative)
 │   └── smlite.tmLanguage.json        # SMLite TextMate grammar
+├── media/
+│   ├── blockly-layout.mjs            # Pure block-tree layout / column derivation / export geometry
+│   ├── blockly.js                    # Webview rendering and interaction (ESM)
+│   └── blockly.html                  # Webview template (CSP nonce + text placeholders)
 └── src/
-    ├── extension.js                  # SML diagnostics / completion / hover / formatting + SMLite hookup
+    ├── extension.js                  # SML diagnostics / completion / hover / formatting + SMLite / blockly hookup
     ├── sml-parse.mjs                 # SML bridge layer: reuses ../../../js/sml.mjs
     ├── smlite.js                     # SMLite diagnostics / completion
-    └── smlite-parse.mjs              # SMLite JS port (aligned with rust/smlite/src/parse.rs)
+    ├── smlite-parse.mjs              # SMLite JS port (aligned with rust/smlite/src/parse.rs)
+    ├── blockly-core.mjs              # Block-tree view state machine (pure functions)
+    └── blockly.js                    # Block-tree panel management / message routing / export writing
 ```
 
 The bridge layer reuses the repo's JS implementation so the **extension and the

@@ -21,6 +21,7 @@
 | **格式化** | 按 SML 规范重排（解析 → 序列化），解析失败时不改动文件 |
 | **最新标准** | Edition 版本集（`50 "camelia" dev` / 代号 / `v1`–`v4`）、20 个特性（含带域 `type.featag` / `lex.ident` / `type.weak`）、featag（`!name` / `name[值]` / `-> 落点` / `from-featag`）、weak\* 三兄弟与 `.smlex` profile：高亮、补全、悬停、profile 发现与 `hints` 词表。边界见下节 |
 | **SMLite（`.smlite`）** | 独立纯数据语言模式：专属语法高亮、诊断与基础补全；不共用 SML 的契约 / 指令 / 文档特性。详见下节 |
+| **SMLite 方块树视图（blockly）** | 只读树形方块视图，仅对 `.smlite` 开放：逐层下钻、两种横向模式、视图 fork、编辑器缓存级持久化、双击跳转源码、SVG / PNG 导出。详见下节 |
 
 ## SMLite（`.smlite`）支持
 
@@ -42,6 +43,20 @@
   中文 / emoji 文档与 Rust 的 `ParseError::pos` 口径一致。
 - **对拍**：`rust/smlite/tests/fixtures/smlite-cases.json`（41 例）由 Rust 集成测试与
   `scripts/_verify_smlite.mjs` 共同读取，逐例比对值、错误 `kind`、字节位置与行列。
+
+## SMLite 方块树视图（blockly）
+
+只读的树形方块视图，仅对 `.smlite` 开放。右键「SMLite: 打开方块树视图」（`editorLangId == smlite`）或命令面板同名命令打开；在非 smlite 文档上调用只给提示，不创建 panel。
+
+- **文档绑定**：打开时绑定当前 `.smlite` 文档，切换活动编辑器**不会**自动换文档；同一文档重复执行命令是 reveal 已有 panel，不同文档各开各的 panel。
+- **布局与交互**：第 0 列是根对象的直接子项，第 n 列只显示第 n-1 列选中节点的直接子节点；列宽 `180 × 0.8^n` px、间距 10px，列内方块高度均分填满。单击选中：本列高亮、同列其余变暗（只改状态，不移除节点），更深层清空；双击跳到源码对应位置（对象键跳键起点，数组元素 / 根跳值起点）。无子节点的项不产生新列。
+- **两种模式**：`LrScroll`（默认）固定尺寸、超出部分横向滚动；`FullScreen` 整树等比缩放到刚好装进 panel 宽度（`k = panelWidth / 内容总宽`，基础布局高度取 `panelHeight / k` 再施加 `scale(k)`），**不设最小宽度兜底**。
+- **视图 fork**：从当前视图状态复制一个新 tab，新视图独立继续下钻，原视图不变。
+- **持久化**：会话内由 Webview 的 `getState` / `setState` 保存每个视图状态；跨 VS Code 重启由 `registerWebviewPanelSerializer` + `onWebviewPanel:smlite.blockly` 重建。**panel 关闭后状态丢弃**；不做对话式检查点 / 历史。
+- **导出**：工具栏「导出 SVG」「导出 PNG」只导出当前活动 tab 的树，固定 **2×**、不询问。SVG 只含 `<defs>` 与树 `<g>`，用内联样式 + 系统字体回退，保留 `data-path` / `data-depth`，不含工具栏、tab、状态栏；PNG 经 canvas 生成，受 8192px 上限保护。无树时两个按钮禁用。
+- **覆盖范围**：仅 smlite 纯数据树。根标量为单个根方块（`path=[]`，无子列）；空对象 / 空数组不画方块。解析失败清空树并显示 `kind` + 字节偏移，文档恢复合法后自动重渲染。
+
+已知限制：只读；仅 smlite；深层列可能极窄且无最小宽度兜底；PNG 受 8192px 上限；解析失败清空树；serializer 恢复时若文档已删，只在视图内报错；无对话式检查点 / 历史。
 
 ## 最新标准的适配边界
 
@@ -219,11 +234,17 @@ editors/vscode/
 ├── syntaxes/
 │   ├── sml.tmLanguage.json           # SML TextMate 语法（高亮，声明式）
 │   └── smlite.tmLanguage.json        # SMLite TextMate 语法
+├── media/
+│   ├── blockly-layout.mjs            # 方块树纯布局 / 列派生 / 导出几何
+│   ├── blockly.js                    # Webview 渲染与交互（ESM）
+│   └── blockly.html                  # Webview 模板（CSP nonce + 文案占位符）
 └── src/
-    ├── extension.js                  # SML 诊断 / 补全 / 悬浮 / 格式化 + SMLite 接入
+    ├── extension.js                  # SML 诊断 / 补全 / 悬浮 / 格式化 + SMLite / blockly 接入
     ├── sml-parse.mjs                 # SML 桥接层：复用 ../../../js/sml.mjs
     ├── smlite.js                     # SMLite 独立诊断 / 补全
-    └── smlite-parse.mjs              # SMLite JS 端口（对齐 rust/smlite/src/parse.rs）
+    ├── smlite-parse.mjs              # SMLite JS 端口（对齐 rust/smlite/src/parse.rs）
+    ├── blockly-core.mjs              # 方块树视图状态机（纯函数）
+    └── blockly.js                    # 方块树 panel 管理 / 消息路由 / 导出写盘
 ```
 
 桥接层直接复用仓库的 JS 实现，保证**插件与语言实现行为一致**：
